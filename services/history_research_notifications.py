@@ -182,7 +182,13 @@ def send_daily(*, service, summary, now):
             if age < 3600 or len(attempts) >= 5:
                 return {'status': 'RETRY_DEFERRED', 'sent': False}
         previous = service.read_json(PREFIX + 'last_delivered.json', {}) or {}
-        text = message(summary, previous.get('summary'))
+        delivered = previous.get('summary') or {}
+        result_fields = ('schema', 'cohort', 'method_version', 'source_status', 'total',
+                         'processed', 'failed', 'coverage_pending', 'engines')
+        if (previous.get('sent') is True and summary.get('source_status') == 'COMPLETE_RESEARCH_PASS'
+                and all(summary.get(field) == delivered.get(field) for field in result_fields)):
+            return {'status': 'FINAL_ALREADY_DELIVERED', 'sent': False}
+        text = message(summary, delivered)
         source_time = summary.get('source_updated_at')
         try:
             age = (now - datetime.fromisoformat(source_time)).total_seconds()
