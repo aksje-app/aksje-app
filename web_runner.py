@@ -26,6 +26,7 @@ def publish_healthy_identity(port: int) -> bool:
 
 def heartbeat(stop: threading.Event, port: int) -> None:
     delay = 1
+    archive_checked = False
     while not stop.wait(delay):
         try:
             healthy = publish_healthy_identity(port)
@@ -34,6 +35,17 @@ def heartbeat(stop: threading.Event, port: int) -> None:
             # A failed probe never renews the identity or weakens the cron gate.
             logging.warning('Web runtime heartbeat not published: %s', type(exc).__name__)
             delay = 5
+            continue
+        if healthy and not archive_checked:
+            try:
+                from services.universe_cold_archive import run_scheduled as run_universe_cold_archive
+
+                receipt = run_universe_cold_archive()
+                if receipt['status'] == 'COMPLETED':
+                    logging.info('Universe cold archive completed: %s frames', receipt['removed'])
+                archive_checked = True
+            except Exception as exc:
+                logging.warning('Universe cold archive deferred: %s', type(exc).__name__)
 
 
 def main() -> None:
