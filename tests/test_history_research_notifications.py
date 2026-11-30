@@ -256,3 +256,31 @@ def test_notification_job_is_wired_after_real_optimizer():
     from pathlib import Path
     code = Path('scheduled_runner.py').read_text()
     assert code.index('state["portfolio_historical_optimization"] = optimize_history()') < code.index('state["historical_research_notifications"] = notify_history()')
+
+
+def test_delivered_final_result_is_silent_until_the_results_or_cohort_change():
+    store = populated()
+    store.data[report.PROGRESS].update(total=3, status='COMPLETE_RESEARCH_PASS')
+    with patch('notifier.send_pushover_alert', return_value=(True, 'HTTP 200')) as sender:
+        assert report.run_once(service=store, now=NOW)['notification']['sent']
+        next_day = NOW + timedelta(days=1)
+        notice = report.run_once(service=store, now=next_day)['notification']
+        assert notice == {'status': 'FINAL_ALREADY_DELIVERED', 'sent': False}
+        assert report.PREFIX + 'deliveries/' + next_day.date().isoformat() + '.json' not in store.data
+        summary = store.data[report.SUMMARY]
+        changed = deepcopy(summary)
+        changed['engines']['AUTONOMY']['positive'] += 1
+        assert report.send_daily(service=store, summary=changed, now=next_day)['sent']
+        later = NOW + timedelta(days=2)
+        assert report.send_daily(service=store, summary={**changed, 'cohort': 'new'}, now=later)['sent']
+        assert sender.call_count == 3
+
+
+def test_completion_is_reported_after_a_progress_update_with_the_same_counts():
+    store = populated()
+    store.data[report.PROGRESS].update(total=3)
+    with patch('notifier.send_pushover_alert', return_value=(True, 'HTTP 200')) as sender:
+        assert report.run_once(service=store, now=NOW)['notification']['sent']
+        store.data[report.PROGRESS]['status'] = 'COMPLETE_RESEARCH_PASS'
+        assert report.run_once(service=store, now=NOW + timedelta(days=1))['notification']['sent']
+        assert sender.call_count == 2
