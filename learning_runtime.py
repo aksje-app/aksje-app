@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import base64
 import gzip
 import json
+from time import process_time
 from learning_experiments import checksum
 
 PREFIX = 'controlled_learning/history/'
@@ -294,12 +295,16 @@ def process_forward_frame(frame, current=None):
 
 
 @tracked_job('Læring · nye data')
-def run_forward_batch(limit=6):
+def run_forward_batch(limit=6, *, cpu_deadline=None):
     """Bounded optional scheduler job. Each committed frame resumes exactly once."""
     service = storage()
     index = service.read_json(INDEX, {}) or {}
     done = 0
+    deferred = False
     for engine in ('AUTONOMY', 'SUPER_PORTFOLIO'):
+        if cpu_deadline is not None and process_time() >= cpu_deadline:
+            deferred = True
+            break
         key = 'controlled_learning/forward/' + engine + '.json'
         current = service.read_json(key, {}) or {}
         # Arm on the latest available frame, never label old archive data forward.
@@ -309,11 +314,21 @@ def run_forward_batch(limit=6):
             service.mutate_json(key, lambda value: value or process_forward_frame(frame))
             continue
         for record in [r for r in rows if r['at'] > current.get('last_at', '')][:max(1, min(6, limit))]:
+            if cpu_deadline is not None and process_time() >= cpu_deadline:
+                deferred = True
+                break
             frame = load_frame(record)
             current = service.mutate_json(key, lambda value: process_forward_frame(frame, value))
             done += 1
+        if deferred:
+            break
     archive_coverage = coverage()
-    return {'status': 'BLOCKED_STORAGE' if archive_coverage['status']=='STORAGE_BUDGET_REACHED' else ('COMPLETED' if done else 'WAITING_NEW_DATA'),
+    status = 'COMPLETED' if done else 'WAITING_NEW_DATA'
+    if archive_coverage['status'] == 'STORAGE_BUDGET_REACHED':
+        status = 'BLOCKED_STORAGE'
+    elif deferred:
+        status = 'PARTIAL_CPU_BUDGET'
+    return {'status': status,
         'frames_processed': done, 'coverage': archive_coverage,
         'production_changed': False, 'validated': False}
 

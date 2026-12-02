@@ -292,3 +292,19 @@ def test_forward_super_portfolio_keeps_decision_history_without_large_diagnostic
     assert result['last_at'] == later['at']
     assert len(result['accounts']) == 3 and result['plan_sha256'] == active['plan_sha256']
     assert active['accounts'][0]['state']['history'][0]['candidate_persistence']
+
+
+def test_forward_yields_between_committed_frames_under_cpu_limit(monkeypatch):
+    service = MemoryStorage(); monkeypatch.setattr(lr, 'storage', lambda: service)
+    no_io(monkeypatch)
+    lr.archive(frame())
+    lr.run_forward_batch()
+    for day in (1, 2, 3):
+        lr.archive(frame(day))
+    elapsed = iter([0, 1, 30])
+    monkeypatch.setattr(lr, 'process_time', lambda: next(elapsed))
+    result = lr.run_forward_batch(limit=2, cpu_deadline=28)
+    assert result['status'] == 'PARTIAL_CPU_BUDGET'
+    assert result['frames_processed'] == 1
+    assert service.rows['controlled_learning/forward/AUTONOMY.json']['last_at'] == frame(1)['at']
+    assert lr.run_forward_batch()['frames_processed'] == 2

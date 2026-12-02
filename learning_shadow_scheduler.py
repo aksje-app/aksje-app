@@ -20,5 +20,6 @@ def run_shadow_job():
     except subprocess.TimeoutExpired:
         return {'status': 'DEFERRED_TIMEOUT', 'production_changed': False}
     if result.returncode:
-        return {'status': 'FAILED', 'error': result.stderr[-500:], 'production_changed': False}
+        return {'status': 'FAILED', 'error': result.stderr[-500:] or f'Worker exit code {result.returncode}',
+                'exit_code': result.returncode, 'production_changed': False}
     return json.loads(result.stdout.strip().splitlines()[-1])
