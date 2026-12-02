@@ -21,7 +21,7 @@ def test_render_blueprint_matches_current_safe_capacity_and_live_cadence():
     source = _source("render.yaml")
     web, cron = source.split("  - type: cron", 1)
     assert "plan: standard" in web
-    assert 'schedule: "*/15 * * * *"' in cron
+    assert 'schedule: "*/30 * * * *"' in cron
     assert 'APP_HISTORY_CACHE_MAX_ITEMS' in web
     assert 'value: "1"' in web
     assert 'APP_INFO_CACHE_MAX_ITEMS' in web
