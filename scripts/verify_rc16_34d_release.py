@@ -28,7 +28,7 @@ if APP_VERSION == "v19.22.0-rc16.34d":
 
 web, cron = render.split("  - type: cron", 1)
 assert "plan: standard" in web
-assert 'schedule: "*/15 * * * *"' in cron
+assert 'schedule: "*/30 * * * *"' in cron
 for key, value in (
     ("APP_HISTORY_CACHE_MAX_ITEMS", '"1"'),
     ("APP_INFO_CACHE_MAX_ITEMS", '"8"'),
