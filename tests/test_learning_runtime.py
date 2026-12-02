@@ -267,3 +267,28 @@ def test_sp_forward_early_loss_uses_recorded_entry_date(monkeypatch):
     assert baseline['early_loss_count'] == baseline['early_loss_measured_exits'] == 1
     assert baseline['closed_pnl'] is None
     assert baseline['costs'] > 0
+
+
+def test_forward_super_portfolio_keeps_decision_history_without_large_diagnostics(monkeypatch):
+    initial = frame()
+    initial.update(engine='SUPER_PORTFOLIO', config={'minimum_score': 60, 'start_cash': 1_000_000})
+    initial['sha256'] = checksum({k: v for k, v in initial.items() if k != 'sha256'})
+    active = lr.process_forward_frame(initial)
+    sample_history = {'at': initial['at'], 'source_run_id': 'old',
+        'ranking': [{'ticker': 'ABC.OL', 'rank': 2, 'score': 90}],
+        'positions': [{'ticker': 'ABC.OL', 'distance_to_hard_stop_pct': 1.2, 'raw': 'x' * 3_000_000}],
+        'candidate_persistence': 'x' * 3_000_000}
+    active['accounts'] = [{'state': {'history': [sample_history]}} for _ in range(3)]
+
+    def step(frame, params, state):
+        assert state['history'][0]['ranking'] == [{'ticker': 'ABC.OL', 'rank': 2}]
+        assert state['history'][0]['positions'] == [{'ticker': 'ABC.OL', 'distance_to_hard_stop_pct': 1.2}]
+        return state, 1_000_000, []
+
+    monkeypatch.setattr(lr, '_step', step)
+    later = {**initial, 'at': frame(1)['at']}
+    later['sha256'] = checksum({k: v for k, v in later.items() if k != 'sha256'})
+    result = lr.process_forward_frame(later, active)
+    assert result['last_at'] == later['at']
+    assert len(result['accounts']) == 3 and result['plan_sha256'] == active['plan_sha256']
+    assert active['accounts'][0]['state']['history'][0]['candidate_persistence']

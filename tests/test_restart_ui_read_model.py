@@ -69,3 +69,27 @@ def test_chart_window_does_not_discard_older_high_water_mark(ready,monkeypatch):
     assert model['total_nav_points']==1002
     assert model['performance']['drawdown_pct']==pytest.approx(100*2/3)
     assert ui.metrics('paper',storage=r['pg'])['drawdown_pct']==pytest.approx(100*2/3)
+
+
+def test_nav_history_reconciles_once_between_financial_events(ready,monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from services import economic_ledger
+    from services.economic_opening import opening_account
+    from services.restart_reporting import _nav_history
+
+    document = ready['bundle']['accounts']['paper']['account']['opening_document']
+    opened = opening_account(document)
+    at = datetime.fromisoformat(opened['created_at'].replace('Z', '+00:00'))
+    marks = [{'kind': 'MARK', 'payload': {'marks': {}, 'at': (at + timedelta(minutes=i+1)).isoformat()}}
+             for i in range(5)]
+    original = economic_ledger.reconcile
+    calls = []
+
+    def counted(portfolio):
+        calls.append(portfolio['marked_at'])
+        return original(portfolio)
+
+    monkeypatch.setattr(economic_ledger, 'reconcile', counted)
+    points = _nav_history({'opening_document': document, 'journal': marks})
+    assert len(points) == 6 and all(p['nav_nok'] == opened['initial_cash'] for p in points)
+    assert len(calls) == 1

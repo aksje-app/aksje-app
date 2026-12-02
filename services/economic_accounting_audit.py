@@ -24,7 +24,15 @@ def _time(value):
         return None
 
 
-def audit(portfolio, trades=(), *, at=None):
+def _journal_issues(portfolio):
+    from services.economic_ledger import reconcile
+    try:
+        return reconcile(portfolio)
+    except (ValueError, KeyError, TypeError):
+        return ['INVALID_ECONOMIC_JOURNAL']
+
+
+def audit(portfolio, trades=(), *, at=None, _replayed_journal_issues=None):
     """Return verified base-currency value or None, with every missing input.
 
     FX quotes belong to positions: fx_quote {currency, base_currency, rate,
@@ -37,7 +45,6 @@ def audit(portfolio, trades=(), *, at=None):
     base=str(portfolio.get('base_currency') or (portfolio.get('config') or {}).get('base_currency') or '').upper()
     errors=[]
     if portfolio.get('accounting_schema') == 'BASE_CURRENCY_SHARES_V1':
-        from services.economic_ledger import reconcile
         trades = portfolio.get('trades') or []
         created = _time(portfolio.get('created_at'))
         if created is None or created > at:
@@ -48,10 +55,8 @@ def audit(portfolio, trades=(), *, at=None):
             errors.append('FUTURE_OR_UNDATED_ECONOMIC_EVENT')
         if portfolio.get('marked_at') and (_time(portfolio['marked_at']) is None or _time(portfolio['marked_at']) > at):
             errors.append('FUTURE_VALUATION_AT_REPORT_TIME')
-        try:
-            errors.extend(reconcile(portfolio))
-        except (ValueError, KeyError, TypeError):
-            errors.append('INVALID_ECONOMIC_JOURNAL')
+        errors.extend(_journal_issues(portfolio) if _replayed_journal_issues is None
+                      else _replayed_journal_issues)
     if not base:errors.append('MISSING_BASE_CURRENCY')
     cash=_number(portfolio.get('cash'))
     if cash is None:errors.append('MISSING_BASE_CASH')
