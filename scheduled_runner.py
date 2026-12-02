@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -60,6 +61,15 @@ def _configure_headless_logging() -> None:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def _phase_timing(state: dict[str, Any], name: str):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        state.setdefault("phase_seconds", {})[name] = round(time.monotonic() - started, 3)
 
 
 def _save(state: dict[str, Any]) -> dict[str, Any]:
@@ -454,7 +464,8 @@ def _run_once_locked() -> dict[str, Any]:
         # advisory lock.  Paper scanning has its own lock and may take several
         # minutes; holding the report lock around that work previously made a
         # due 08/14/22 report wait for the following cron cycle.
-        scheduler = dict(run_scheduler_cycle(authoritative_unattended=True, already_coordinated=False) or {})
+        with _phase_timing(state, "due_reports"):
+            scheduler = dict(run_scheduler_cycle(authoritative_unattended=True, already_coordinated=False) or {})
         mark_breadcrumb("scheduler:due_jobs:run_scheduler_cycle:after", component="scheduled_runner", detail={"runs": scheduler.get("runs"), "state": scheduler.get("state")})
         scheduler["execution_mode"] = "AUTHORITATIVE_UNATTENDED_CRON"
         state["scheduler"] = scheduler
@@ -486,7 +497,8 @@ def _run_once_locked() -> dict[str, Any]:
     try:
         if state.get("state") == "COMPLETED" and int((state.get("scheduler") or {}).get("runs") or 0) == 0:
             from report_test_mode import run_due_report_test
-            state["report_test_mode"] = dict(run_due_report_test() or {})
+            with _phase_timing(state, "report_test_mode"):
+                state["report_test_mode"] = dict(run_due_report_test() or {})
         else:
             state["report_test_mode"] = {"run_state": "SKIPPED_ORDINARY_REPORT"}
     except Exception as exc:
@@ -500,7 +512,8 @@ def _run_once_locked() -> dict[str, Any]:
     try:
         from super_portfolio_jobs import run_or_resume_scheduled_job
         _mem("scheduler:super_portfolio:before")
-        state["super_portfolio"] = dict(run_or_resume_scheduled_job() or {})
+        with _phase_timing(state, "super_portfolio"):
+            state["super_portfolio"] = dict(run_or_resume_scheduled_job() or {})
         _mem("scheduler:super_portfolio:after")
     except Exception as exc:
         state["super_portfolio"] = {"state": "FAILED", "error": f"{type(exc).__name__}: {str(exc)[:500]}"}
@@ -509,13 +522,15 @@ def _run_once_locked() -> dict[str, Any]:
     # durable 15-minute lease and refreshes only 8-12 active candidates.
     try:
         from fresh_trend_monitor import run_due_monitor
-        state["fresh_trend_monitor"] = dict(run_due_monitor(notify=True) or {})
+        with _phase_timing(state, "fresh_trend_monitor"):
+            state["fresh_trend_monitor"] = dict(run_due_monitor(notify=True) or {})
     except Exception as exc:
         state["fresh_trend_monitor"] = {"state": "FAILED", "error": str(exc)[:500]}
 
     try:
         from autonomy_stop_watch import run_due_autonomy_stop_watch
-        state["autonomy_stop_watch"] = dict(run_due_autonomy_stop_watch() or {})
+        with _phase_timing(state, "autonomy_stop_watch"):
+            state["autonomy_stop_watch"] = dict(run_due_autonomy_stop_watch() or {})
     except Exception as exc:
         state["autonomy_stop_watch"] = {"state": "FAILED", "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
 
@@ -523,7 +538,8 @@ def _run_once_locked() -> dict[str, Any]:
     # Autonomy and learning are never repeated by this step.
     try:
         from market_intelligence import retry_pending_required_report_deliveries
-        state["report_delivery_retry"] = dict(retry_pending_required_report_deliveries() or {})
+        with _phase_timing(state, "report_delivery_retry"):
+            state["report_delivery_retry"] = dict(retry_pending_required_report_deliveries() or {})
     except Exception as exc:
         state["report_delivery_retry"] = {"state": "FAILED", "error": str(exc)[:500]}
 
@@ -532,7 +548,8 @@ def _run_once_locked() -> dict[str, Any]:
     # preventing duplicate delivery after an uncertain network response.
     try:
         from notifier import retry_pending_trade_notifications
-        state["paper_trade_notification_retry"] = dict(retry_pending_trade_notifications(limit=10) or {})
+        with _phase_timing(state, "paper_trade_notification_retry"):
+            state["paper_trade_notification_retry"] = dict(retry_pending_trade_notifications(limit=10) or {})
     except Exception as exc:
         state["paper_trade_notification_retry"] = {"state": "FAILED", "error": str(exc)[:500]}
 
@@ -540,7 +557,8 @@ def _run_once_locked() -> dict[str, Any]:
     # warn about a missing report even when the report pipeline itself failed.
     try:
         from market_intelligence import notify_overdue_required_reports
-        state["required_reports"] = dict(notify_overdue_required_reports() or {})
+        with _phase_timing(state, "required_report_watchdog"):
+            state["required_reports"] = dict(notify_overdue_required_reports() or {})
     except Exception as exc:
         state["required_reports"] = {"state": "FAILED", "error": str(exc)[:500]}
 
@@ -551,7 +569,8 @@ def _run_once_locked() -> dict[str, Any]:
     try:
         from currency_alert_service import run_currency_alert_checks
 
-        fx_rows = list(run_currency_alert_checks(force=False, source="scheduled_cron") or [])
+        with _phase_timing(state, "currency_alerts"):
+            fx_rows = list(run_currency_alert_checks(force=False, source="scheduled_cron") or [])
         fx_errors = [row for row in fx_rows if row.get("status") == "error"]
         state["currency_alerts"] = {
             "state": "DEGRADED" if fx_errors else "COMPLETED",
@@ -626,7 +645,8 @@ def _run_once_locked() -> dict[str, Any]:
         if open_markets(configured_markets):
             from scanner_worker import run_once as run_paper_scanner
             mark_breadcrumb("scheduler:paper_scanner:before_run_once", component="scheduled_runner")
-            trades = int(run_paper_scanner(force=False, check_currency_alerts=False) or 0)
+            with _phase_timing(state, "paper_scanner"):
+                trades = int(run_paper_scanner(force=False, check_currency_alerts=False) or 0)
         else:
             trades = 0
             state["paper_scanner_market_gate"] = {"state": "MARKET_CLOSED", "markets_open": []}
@@ -682,13 +702,15 @@ def _run_once_locked() -> dict[str, Any]:
         if _optional_memory_ready("learning_observation_maintenance"):
             from learning_observation_engine import run_learning_maintenance
             mark_breadcrumb("scheduler:learning_maintenance:before", component="scheduled_runner")
-            state["learning_observation_maintenance"] = dict(run_learning_maintenance() or {})
+            with _phase_timing(state, "learning_observations"):
+                state["learning_observation_maintenance"] = dict(run_learning_maintenance() or {})
             mark_breadcrumb("scheduler:learning_maintenance:after", component="scheduled_runner", detail={"status": (state.get("learning_observation_maintenance") or {}).get("status")})
     except Exception as exc:
         state["learning_observation_maintenance"] = {"status":"FAILED","error":f"{type(exc).__name__}: {str(exc)[:500]}","production_changed":False}
     try:
         from controlled_parameter_learning import learning_guard_snapshot
-        state["controlled_learning_guard"] = learning_guard_snapshot(notify=True)
+        with _phase_timing(state, "controlled_learning_guard"):
+            state["controlled_learning_guard"] = learning_guard_snapshot(notify=True)
     except Exception as exc:
         state["controlled_learning_guard"] = {"status": "FAILED", "error": str(exc)[:500]}
 
@@ -696,7 +718,8 @@ def _run_once_locked() -> dict[str, Any]:
     try:
         if _optional_memory_ready("learning_shadow"):
             from learning_shadow_scheduler import run_shadow_job
-            state["learning_shadow"] = run_shadow_job()
+            with _phase_timing(state, "learning_shadow"):
+                state["learning_shadow"] = run_shadow_job()
     except Exception as exc:
         state["learning_shadow"] = {"status": "FAILED", "error": str(exc)[:300], "production_changed": False}
 
@@ -704,7 +727,8 @@ def _run_once_locked() -> dict[str, Any]:
     try:
         if _optional_memory_ready("superfund"):
             from superfund_runtime import run_batch
-            state["superfund"] = run_batch()
+            with _phase_timing(state, "superfund"):
+                state["superfund"] = run_batch()
     except Exception as exc:
         state["superfund"] = {"state": "FAILED", "error": str(exc)[:300]}
 
@@ -800,28 +824,32 @@ def _run_once_locked() -> dict[str, Any]:
     try:
         if _optional_memory_ready("strategy_history"):
             from strategy_history_worker import run_once as run_strategy_history
-            state["strategy_history"] = run_strategy_history()
+            with _phase_timing(state, "strategy_history"):
+                state["strategy_history"] = run_strategy_history()
     except Exception as exc:
         state["strategy_history"] = {"status":"FAILED","reason":str(exc)[:250]}
 
     try:
         if _optional_memory_ready("staged_entry_audit"):
             from staged_entry_history_audit import run_once as audit_staging
-            state["staged_entry_audit"] = audit_staging()
+            with _phase_timing(state, "staged_entry_audit"):
+                state["staged_entry_audit"] = audit_staging()
     except Exception as exc:
         state["staged_entry_audit"] = {"status":"FAILED","reason":type(exc).__name__}
 
     try:
         if _optional_memory_ready("portfolio_historical_optimization"):
             from portfolio_history_optimizer import run_once as optimize_history
-            state["portfolio_historical_optimization"] = optimize_history()
+            with _phase_timing(state, "portfolio_historical_optimization"):
+                state["portfolio_historical_optimization"] = optimize_history()
     except Exception as exc:
         state["portfolio_historical_optimization"] = {"status":"FAILED","reason":type(exc).__name__}
 
     try:
         if _optional_memory_ready("historical_research_notifications"):
             from services.history_research_notifications import run_once as notify_history
-            state["historical_research_notifications"] = notify_history()
+            with _phase_timing(state, "historical_research_notifications"):
+                state["historical_research_notifications"] = notify_history()
     except Exception as exc:
         state["historical_research_notifications"] = {"status":"FAILED","reason":type(exc).__name__}
 
@@ -859,7 +887,8 @@ def _run_once_locked() -> dict[str, Any]:
     try:
         if _optional_memory_ready('norway_primary_news_probe'):
             from services.norway_primary_news_probe import run_once as probe_primary_news
-            state['norway_primary_news_probe']=probe_primary_news()
+            with _phase_timing(state, "norway_primary_news_probe"):
+                state['norway_primary_news_probe']=probe_primary_news()
         else:
             state['norway_primary_news_probe']={'status':'DEFERRED_MEMORY','financial_state_changed':False}
     except Exception as exc:
@@ -871,7 +900,8 @@ def _run_once_locked() -> dict[str, Any]:
         from runtime_memory import release_process_memory
         release_process_memory('scheduler:before-ui-snapshots')
         from services.restart_ui_snapshot import publish
-        state['portfolio_ui_snapshots'] = publish()
+        with _phase_timing(state, "portfolio_ui_snapshots"):
+            state['portfolio_ui_snapshots'] = publish()
         release_process_memory('scheduler:after-ui-snapshots')
     except Exception as exc:
         state['portfolio_ui_snapshots'] = {'status': 'FAILED', 'reason': type(exc).__name__}
@@ -937,6 +967,7 @@ def main() -> int:
         "paper_scanner": (state.get("paper_scanner") or {}).get("state"),
         "portfolio_ui_snapshots": state.get("portfolio_ui_snapshots"),
         "memory": memory_snapshot(),
+        "phase_seconds": state.get("phase_seconds", {}),
         "restart_io": restart_io_snapshot(),
         "required_report_watchdog": report_watchdog,
     }

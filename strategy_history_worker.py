@@ -86,7 +86,19 @@ def run_once():
         state.update({"status": "WAITING_FOR_UNIVERSE", "total": 0, "completed": 0, "updated_at": datetime.now(timezone.utc).isoformat(), "reason": "No verified symbol list supplied"})
         storage.write_json(PREFIX + "progress.json", state)
         return state
-    # Fail closed before downloading if database usage is approaching capacity.
+    completed = set(state.get("completed_tickers") or []) & set(symbols)
+    rejected = set(state.get("rejected_tickers") or []) & set(symbols)
+    pending = sorted(set(symbols) - completed - rejected)
+    if not pending:
+        final = {"status": "COMPLETED", "total": len(symbols),
+                 "completed": len(completed), "rejected": len(rejected)}
+        if any(state.get(key) != value for key, value in final.items()):
+            state.pop("reason", None)
+            state.update(final, updated_at=datetime.now(timezone.utc).isoformat())
+            storage.write_json(PREFIX + "progress.json", state)
+        return state
+
+    # Fail closed only when there are prices left to download.
     usage = storage.storage_usage_report()
     capacity = int(usage.get("capacity_bytes") or 0)
     used = int(usage.get("database_bytes") or 0)
@@ -96,13 +108,7 @@ def run_once():
                       "updated_at":datetime.now(timezone.utc).isoformat()})
         storage.write_json(PREFIX+"progress.json",state)
         return state
-    completed = set(state.get("completed_tickers") or []) & set(symbols)
-    rejected = set(state.get("rejected_tickers") or []) & set(symbols)
-    batch = [x for x in symbols if x not in completed and x not in rejected][:max(1, min(200, int(os.getenv("STRATEGY_HISTORY_PER_RUN", "80"))))]
-    if not batch:
-        state.update({"status":"COMPLETED", "total":len(symbols),"completed":len(completed), "rejected":len(rejected)})
-        storage.write_json(PREFIX + "progress.json", state)
-        return state
+    batch = pending[:max(1, min(200, int(os.getenv("STRATEGY_HISTORY_PER_RUN", "80"))))]
     from services.learning_price_archive import read_price, write_price, ArchivedPriceRequired
     try:
         for ticker in batch:
