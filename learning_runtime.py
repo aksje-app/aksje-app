@@ -222,6 +222,20 @@ def _step(frame, parameters, state):
     return result['state'], result['state']['portfolio_value'], changes
 
 
+def _compact_super_shadow_history(state):
+    # The simulator uses prior ranks and stop distances. Full observations
+    # remain in the immutable input archive, outside the running accounts.
+    if state is not None and 'history' in state:
+        state['history'] = [
+            {**{k: row[k] for k in ('at', 'source_run_id') if k in row},
+             'ranking': [{k: item.get(k) for k in ('ticker', 'rank')} for item in row.get('ranking') or []],
+             'positions': [{k: item.get(k) for k in ('ticker', 'distance_to_hard_stop_pct')}
+                           for item in row.get('positions') or []]}
+            for row in state['history']
+        ]
+    return state
+
+
 def process_forward_frame(frame, current=None):
     """Pure, restartable transition; hypotheses fixed before first tested frame."""
     validate(frame)
@@ -247,7 +261,12 @@ def process_forward_frame(frame, current=None):
     accounts = []
     for i, params in enumerate(current['plan']['variants']):
         old = current['accounts'][i] if current['accounts'] else {}
-        state, equity, trades = _step(paired, params, old.get('state'))
+        previous = old.get('state')
+        if frame['engine'] == 'SUPER_PORTFOLIO':
+            previous = _compact_super_shadow_history(previous)
+        state, equity, trades = _step(paired, params, previous)
+        if frame['engine'] == 'SUPER_PORTFOLIO':
+            _compact_super_shadow_history(state)
         initial = float(current['plan']['config'].get('initial_cash', current['plan']['config'].get('start_cash')))
         peak = max(old.get('peak', initial), equity)
         costs = old.get('costs', 0.) + (sum(t.get('value', 0) for t in trades) * .002 if frame['engine'] == 'AUTONOMY' else float(state.get('last_portfolio_transaction_cost') or 0))

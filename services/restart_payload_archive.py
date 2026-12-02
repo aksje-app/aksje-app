@@ -162,14 +162,14 @@ def validating_loader(fetch):
     return load
 
 
-def make_loader(storage, connection=None):
+def make_loader(storage, connection=None, *, lock_rows=True):
     def fetch(key):
         own = connection is None or connection.closed
         conn = storage._conn() if own else connection
         try:
             with conn.cursor() as cur:
                 # Own readers also support strictly READ ONLY operator sessions.
-                lock = '' if own else ' FOR SHARE'
+                lock = ' FOR SHARE' if not own and lock_rows else ''
                 cur.execute('SELECT CASE WHEN octet_length(payload)<=%s THEN payload END FROM app_kv_store WHERE name=%s' + lock, (MAX_PAYLOAD_STORED_BYTES, key))
                 row = cur.fetchone()
                 if not row or row[0] is None:

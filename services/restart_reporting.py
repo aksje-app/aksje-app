@@ -7,7 +7,7 @@ from services import portfolio_accounting as ledger, simulation_restart as resta
 from services.economic_opening import opening_account
 from services.economic_ledger import execute, stamp
 from services.economic_events import book_event
-from services.economic_accounting_audit import audit
+from services.economic_accounting_audit import audit, _journal_issues
 
 
 def snapshot(period_id,family,*,storage=None,at=None,verified_bundle=None):
@@ -24,13 +24,18 @@ def _nav_history(period):
     """Replay dated NAV from an already verified account report."""
     history=[];account=opening_account(period['opening_document'])
     history.append(dict(at=account['created_at'],nav_nok=account['initial_cash'],net_return_pct=0))
+    journal_issues = None
     for event in period['journal']:
         kind,payload=event['kind'],event['payload']
         if kind=='FILL': account,_=execute(account,**payload)
         elif kind=='MARK': account=ledger._marks(account,**payload)
         elif kind=='ECONOMIC_EVENT': account=book_event(account,payload)
         else: continue
-        checked=audit(account,at=stamp(payload['at']))
+        # MARK changes dated quotes, never quantities, cost bases or cash.
+        # Reuse only reconciliation. Audit every point for time, price and FX.
+        if journal_issues is None or kind != 'MARK':
+            journal_issues = _journal_issues(account)
+        checked = audit(account, at=stamp(payload['at']), _replayed_journal_issues=journal_issues)
         history.append(dict(at=payload['at'],nav_nok=checked['verified_nav'],net_return_pct=checked['verified_net_return_pct']))
     return history
 
