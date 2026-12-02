@@ -164,3 +164,26 @@ def test_locked_blob_cache_blocks_concurrent_changes_until_root_commit(pg,active
     with pytest.raises(ValueError):
         restart.verify_bundle(pg.read_json(key))
     assert raw_get(pg,key)==original_root
+
+
+def test_ui_snapshot_reads_all_archived_events_over_one_read_only_connection(pg, active, monkeypatch):
+    key, _ = seed(pg, active, monkeypatch)
+    migration.migrate(pg, key)
+    original = pg._conn
+    connections = []
+
+    def connect():
+        connection = original()
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(pg, '_conn', connect)
+    with pg.restart_bundle_snapshot(key) as bundle:
+        assert len(connections) == 1
+        with connections[0].cursor() as cursor:
+            cursor.execute("SHOW transaction_read_only")
+            assert cursor.fetchone()[0] == 'on'
+        restart.verify_bundle(bundle)
+        assert len(connections) == 1
+        assert not connections[0].closed
+    assert connections[0].closed

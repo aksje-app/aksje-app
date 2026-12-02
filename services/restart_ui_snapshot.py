@@ -4,6 +4,7 @@ One background read verifies the signed source and complete journal. Menu clicks
 read only the small projection; full journals/exports remain available on demand.
 """
 from copy import deepcopy
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import os
 import time
@@ -93,20 +94,22 @@ def publish(*, storage=None):
         groups.setdefault(pointer['period_id'], []).append((family, pointer))
     published = []
     for period_id, selections in groups.items():
-        bundle = storage.read_json(restart._key(period_id), None)
-        restart.verify_bundle(bundle)
-        if bundle['period_id'] != period_id:
-            raise ValueError('UI source period mismatch')
-        for family, pointer in selections:
-            approval = control._check_record(bundle, family, running=False)
-            if pointer.get('grant_sha256') != digest(bundle['production_controls'][family]['grant']):
-                raise ValueError('UI route authorization mismatch')
-            model = _build_model(bundle, family, pointer, approval)
-            # A route switch during preparation must never publish an old account.
-            if storage.read_json(control.route_key(family), None) != pointer:
-                continue
-            storage.write_json(key(family), model)
-            published.append(family)
+        source = restart._key(period_id)
+        snapshot = getattr(storage, 'restart_bundle_snapshot', None)
+        with snapshot(source) if snapshot else nullcontext(storage.read_json(source, None)) as bundle:
+            restart.verify_bundle(bundle)
+            if bundle['period_id'] != period_id:
+                raise ValueError('UI source period mismatch')
+            for family, pointer in selections:
+                approval = control._check_record(bundle, family, running=False)
+                if pointer.get('grant_sha256') != digest(bundle['production_controls'][family]['grant']):
+                    raise ValueError('UI route authorization mismatch')
+                model = _build_model(bundle, family, pointer, approval)
+                # A route switch during preparation must never publish an old account.
+                if storage.read_json(control.route_key(family), None) != pointer:
+                    continue
+                storage.write_json(key(family), model)
+                published.append(family)
         del bundle
     return {'status': 'COMPLETED', 'families': published, 'seconds': round(time.monotonic()-started, 3)}
 

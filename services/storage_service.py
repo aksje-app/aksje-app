@@ -19,6 +19,7 @@ import os
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -114,7 +115,7 @@ def _restart_bundle(name: str) -> bool:
     return name.startswith('simulation_restarts/') and name.endswith('/bundle.json')
 
 
-def _load_json_document(name,raw, *, storage=None, connection=None):
+def _load_json_document(name,raw, *, storage=None, connection=None, read_only_snapshot=False):
     try:value=json.loads(raw)
     except (ValueError,UnicodeError) as exc:
         if _restart_bundle(name):raise RestartPayloadError('Invalid restart JSON document') from exc
@@ -122,7 +123,9 @@ def _load_json_document(name,raw, *, storage=None, connection=None):
     if _restart_bundle(name):
         if isinstance(value,dict) and value.get('__restart_storage__')=='ARCHIVED_EVENT_PAYLOADS_V2':
             from services.restart_payload_archive import make_loader
-            return decode_document(value,payload_loader=make_loader(storage,connection=connection))
+            loader = (make_loader(storage, connection=connection, lock_rows=False) if read_only_snapshot
+                      else make_loader(storage, connection=connection))
+            return decode_document(value, payload_loader=loader)
         return decode_document(value)
     if storage_references.can_contain_references(name) and storage_references.has_references(value):
         return storage_references.resolve_references(
@@ -459,6 +462,33 @@ class StorageService:
                 cur.execute('SELECT name, xmin::text, ctid::text FROM app_kv_store WHERE name = ANY(%s)',
                             ([_safe_name(name) for name in names],))
                 return {row[0]: (row[1], row[2]) for row in cur.fetchall()}
+        finally:
+            conn.close()
+
+    @contextmanager
+    def restart_bundle_snapshot(self, name):
+        """Read a journal and its archived events in one consistent read-only transaction."""
+        name = _safe_name(name)
+        if not _restart_bundle(name):
+            raise ValueError('A restart bundle key is required')
+        if not self.using_postgres():
+            yield self.read_json(name, None)
+            return
+        self.init_db()
+        conn = self._conn()
+        try:
+            conn.set_session(isolation_level='REPEATABLE READ', readonly=True)
+            with conn.cursor() as cur:
+                cur.execute('SELECT payload, octet_length(payload) FROM app_kv_store WHERE name=%s', (name,))
+                row = cur.fetchone()
+            if not row:
+                yield None
+                return
+            from services.restart_io_metrics import record
+            record(name, 'read', row[1])
+            bundle = _load_json_document(name, row[0], storage=self, connection=conn, read_only_snapshot=True)
+            del row
+            yield bundle
         finally:
             conn.close()
 
