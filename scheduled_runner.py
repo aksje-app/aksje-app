@@ -960,6 +960,8 @@ def main() -> int:
         "learning_observations": (state.get("learning_observation_maintenance") or {}).get("status"),
         "weekly_learning_report": (state.get("learning_observation_maintenance") or {}).get("weekly", {}).get("status"),
         "weekly_learning_notification": (state.get("learning_observation_maintenance") or {}).get("weekly", {}).get("notification", {}).get("sent"),
+        "learning_shadow": (state.get("learning_shadow") or {}).get("status"),
+        "learning_shadow_exit_code": (state.get("learning_shadow") or {}).get("exit_code"),
         "autonomy_health": (state.get("autonomy_operational_health") or {}).get("status"),
         "report_repair": (state.get("report_repair") or {}).get("state"),
         "report_revalidation": (state.get("report_revalidation") or {}).get("state"),
