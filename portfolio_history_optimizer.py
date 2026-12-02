@@ -78,6 +78,12 @@ def run_once(limit=1):
         per_engine.setdefault(engine,{"valid_trials":0,"finalists":0,"complete_symbols":0,"insufficient_symbols":0})
     done=set(state.get("completed_tickers") or [])
     reconciled=set(state.get("aggregated_tickers") or [])
+    failed=set(state.get("rejected_tickers") or [])
+    if (state.get("status") == "COMPLETE_RESEARCH_PASS" and reconciled == done
+            and not done.intersection(failed) and done.union(failed) == set(tickers)
+            and state.get("total") == len(tickers) and state.get("processed") == len(done)
+            and state.get("failed") == len(failed)):
+        return {k: v for k, v in state.items() if not k.endswith("_tickers")}
     # Legacy snapshots have no per-ticker aggregation ledger. Rebuild their
     # totals from stored evidence rather than adding to untraceable counters.
     if done and "aggregated_tickers" not in state:
@@ -95,7 +101,6 @@ def run_once(limit=1):
                 stats["finalists"]+=len(result.get("finalists") or [])
             else:stats["insufficient_symbols"]+=1
         reconciled.add(old_ticker)
-    failed=set(state.get("rejected_tickers") or [])
     queue=[x for x in tickers if x not in done and x not in failed]
     from services.learning_price_archive import read_price, ArchivedPriceRequired
     archive_required = None

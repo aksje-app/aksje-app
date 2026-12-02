@@ -101,6 +101,16 @@ def collect(*, service, now, limit=24):
     if progress.get('method_version') != METHOD_VERSION or not progress.get('started_at'):
         return {'status': 'WAITING_FOR_CURRENT_METHOD', 'production_changed': False}
     cohort = digest([METHOD_VERSION, progress['started_at']])
+    if progress.get('status') == 'COMPLETE_RESEARCH_PASS' and progress.get('updated_at'):
+        saved = service.read_json(SUMMARY, {}) or {}
+        if (saved.get('status') == 'READY' and saved.get('coverage_pending') == 0
+                and saved.get('schema') == INDEX_VERSION and saved.get('cohort') == cohort
+                and saved.get('source_status') == progress['status']
+                and saved.get('source_updated_at') == progress['updated_at']
+                and saved.get('total') == int(progress.get('total') or 0)
+                and saved.get('failed') == int(progress.get('failed') or 0)
+                and saved.get('processed') == len(set(progress.get('completed_tickers') or []))):
+            return {**saved, 'collected_in_batch': 0}
     # Recollect averages without changing the previous index or cohort identity.
     key = PREFIX + f'indexes/v{INDEX_VERSION}/' + cohort + '.json'
     index = service.read_json(key, {}) or {}

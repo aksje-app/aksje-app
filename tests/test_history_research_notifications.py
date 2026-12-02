@@ -284,3 +284,20 @@ def test_completion_is_reported_after_a_progress_update_with_the_same_counts():
         store.data[report.PROGRESS]['status'] = 'COMPLETE_RESEARCH_PASS'
         assert report.run_once(service=store, now=NOW + timedelta(days=1))['notification']['sent']
         assert sender.call_count == 2
+
+
+def test_unchanged_final_summary_reuses_completed_summary_without_reading_the_index():
+    store = populated()
+    store.data[report.PROGRESS].update(status='COMPLETE_RESEARCH_PASS', total=3)
+    first = report.collect(service=store, now=NOW)
+    store.reads.clear()
+    store.writes.clear()
+
+    later = NOW + timedelta(minutes=15)
+    assert report.collect(service=store, now=later) == {**first, 'collected_in_batch': 0}
+    assert store.reads == [report.PROGRESS, report.SUMMARY]
+    assert store.writes == []
+
+    store.data[report.PROGRESS]['updated_at'] = later.isoformat()
+    assert report.collect(service=store, now=later)['source_updated_at'] == later.isoformat()
+    assert store.writes == [report.SUMMARY]
