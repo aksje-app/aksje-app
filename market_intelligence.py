@@ -1224,8 +1224,6 @@ def _notify_overdue_required_reports_locked(now: datetime | None = None, *, conn
     if observation.get("state")=="UNKNOWN":
         return {"state":"DEFERRED_OWNER_CHECK","overdue":len(overdue),"alerts_sent":[],"owner_observation":observation}
     owner = observation.get('owner') or {}
-    if observation.get('state') in {'LIVE', 'UNKNOWN'}:
-        overdue = [row for row in overdue if not same_slot(row, owner)]
     receipt_key = "scheduler/required_report_missing_alerts.json"
     if connection is not None:
         from services.required_report_watchdog import read_alert_receipts
@@ -1246,7 +1244,7 @@ def _notify_overdue_required_reports_locked(now: datetime | None = None, *, conn
                     f"Status: Ikke levert innen {row.get('grace_minutes', 60)} minutter",
                     f"PDF: {'opprettet' if row['pdf_created'] else 'ikke bekreftet'}",
                     f"Lagring: {'bekreftet' if row['stored'] else 'ikke bekreftet'}",
-                    f"Feil: {failure_detail(row, observation)}",
+                    f"Feil: {'Rapporten kjører fortsatt; leveringsfristen er overskredet.' if observation.get('state') == 'LIVE' and same_slot(row, owner) else failure_detail(row, observation)}",
                     f"Programversjon: {APP_VERSION}",
                     f"Kjøretid: {__import__('runtime_identity').runtime_label('report_scheduler')}",
                 ]),
@@ -1295,7 +1293,11 @@ def retry_pending_required_report_deliveries(limit: int = 3) -> dict[str, Any]:
         if not (pdf.get("generated") and pdf.get("validated") and pdf.get("published")):
             continue
         notification = run.get("notification") if isinstance(run.get("notification"), Mapping) else {}
-        if notification.get("required") is False or notification.get("sent") is True or notification.get("terminal") is True:
+        recover_expired = (
+            notification.get("terminal_reason") == "EXPIRED_REPORT"
+            and _required_scheduled_delivery(jobs[job_id], run)
+        )
+        if notification.get("required") is False or notification.get("sent") is True or (notification.get("terminal") is True and not recover_expired):
             continue
         ok, detail = _notification(jobs[job_id], run)
         expired = str(detail or "").startswith("Varsel utløpt:")
@@ -2757,6 +2759,20 @@ def _format_summary_value_for_notice(value: Any, decimals: int = 1) -> str:
         return str(value if value is not None else "-")
 
 
+def _required_scheduled_delivery(job: JobProfile, run: Mapping[str, Any]) -> bool:
+    """Only validated, persisted production fixed-slot reports may bypass age expiry."""
+    pdf = run.get("pdf_delivery") or {}
+    return bool(
+        job.job_id in {spec["job_id"] for spec in REQUIRED_REPORT_SPECS}
+        and str(run.get("trigger") or "").upper() == "SCHEDULED"
+        and run.get("scheduled_for")
+        and not run.get("test_run") and not run.get("suppress_notifications")
+        and not (run.get("report_test_series") or {}).get("series_id")
+        and (run.get("persistence") or {}).get("ok")
+        and pdf.get("generated") and pdf.get("validated") and pdf.get("published")
+    )
+
+
 def _notification(job: JobProfile, run: Mapping[str, Any]) -> tuple[bool, str]:
     run_id = str(run.get("run_id") or "").strip()
     receipts = _read(REPORT_NOTIFICATION_RECEIPTS_PATH, {})
@@ -2789,6 +2805,7 @@ def _notification(job: JobProfile, run: Mapping[str, Any]) -> tuple[bool, str]:
     previous_receipt = dict(receipts.get(run_id) or {}) if run_id else {}
     if previous_receipt.get("sent") is True:
         return True, "Allerede levert: eksisterende Pushover-kvittering bekrefter sending"
+    required_delivery = _required_scheduled_delivery(job, run)
     created_raw = str(run.get("created_at") or "")
     if created_raw:
         try:
@@ -2797,7 +2814,7 @@ def _notification(job: JobProfile, run: Mapping[str, Any]) -> tuple[bool, str]:
                 created_dt = created_dt.replace(tzinfo=timezone.utc)
             age_minutes = (datetime.now(timezone.utc) - created_dt.astimezone(timezone.utc)).total_seconds() / 60.0
             max_age = max(5, int(os.getenv("PUSHOVER_REPORT_MAX_AGE_MINUTES", "90") or 90))
-            if age_minutes > max_age:
+            if age_minutes > max_age and not required_delivery:
                 detail = f"Varsel utløpt: rapporten er {age_minutes:.0f} minutter gammel"
                 record(False, detail, attempted=False, skipped_reason="EXPIRED_REPORT")
                 return False, detail
@@ -2860,6 +2877,15 @@ def _notification(job: JobProfile, run: Mapping[str, Any]) -> tuple[bool, str]:
                 ])
             else:
                 lines.append("🧪 TESTVARSEL · MANUELL TEST - teller ikke i automatisk 1/4–4/4")
+        if required_delivery:
+            try:
+                planned = datetime.fromisoformat(str(run["scheduled_for"]).replace("Z", "+00:00"))
+                if planned.tzinfo is not None:
+                    delay = (datetime.now(timezone.utc) - planned).total_seconds() / 60
+                    if delay > 60:
+                        lines.append(f"FORSINKET RAPPORT – ettersendt {delay:.0f} minutter etter planlagt tidspunkt")
+            except (ValueError, TypeError):
+                pass
         if run.get("scheduled_for"):
             lines.append(
                 "Planlagt tidspunkt: "
