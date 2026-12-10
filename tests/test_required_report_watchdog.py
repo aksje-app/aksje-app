@@ -46,12 +46,13 @@ def test_orphan_detection_uses_actual_local_lock_not_heartbeat(monkeypatch):
         assert w.observe_owner(owner=OWNER)['state']=='LIVE'
 
 
-def test_live_long_report_remains_protected(alerts,monkeypatch):
+def test_live_long_report_warns_once_after_deadline(alerts,monkeypatch):
     calls,_=alerts
     w=watchdog()
     monkeypatch.setattr(w,'observe_owner',lambda **kw:{'state':'LIVE','owner':dict(OWNER)})
+    assert mi.notify_overdue_required_reports()['alerts_sent']==[ROW['job_id']]
+    assert len(calls)==1 and 'kjører fortsatt' in calls[0]
     assert mi.notify_overdue_required_reports()['alerts_sent']==[]
-    assert calls==[]
 
 
 def test_same_job_manual_or_different_slot_does_not_hide_fixed_report(alerts,monkeypatch):
