@@ -564,6 +564,9 @@ def generate_hypotheses() -> list[dict[str, Any]]:
         ))
     created = []
     open_keys = {(h.get("parameter"), h.get("status")) for h in existing if h.get("status") in {"NEW", "READY", "TESTING", "TRIAL"}}
+    # No evidence snapshot or portfolio valuation is needed when no proposal can be opened.
+    if not any(not any(k[0] == parameter for k in open_keys) for parameter, *_ in proposals):
+        return []
     from autonomy_parameter_governance import evidence_snapshot, renewal_allowed, snapshot as parameter_snapshot
     decision_evidence = evidence_snapshot(trades, load_learning_observations(), stats, calculate_performance().get("drawdown_pct", 0))
     blocked_parameters = set(parameter_snapshot().get("_governance", {}).get("blocked_parameters", []))
