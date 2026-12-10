@@ -1224,8 +1224,6 @@ def _notify_overdue_required_reports_locked(now: datetime | None = None, *, conn
     if observation.get("state")=="UNKNOWN":
         return {"state":"DEFERRED_OWNER_CHECK","overdue":len(overdue),"alerts_sent":[],"owner_observation":observation}
     owner = observation.get('owner') or {}
-    if observation.get('state') in {'LIVE', 'UNKNOWN'}:
-        overdue = [row for row in overdue if not same_slot(row, owner)]
     receipt_key = "scheduler/required_report_missing_alerts.json"
     if connection is not None:
         from services.required_report_watchdog import read_alert_receipts
@@ -1246,7 +1244,7 @@ def _notify_overdue_required_reports_locked(now: datetime | None = None, *, conn
                     f"Status: Ikke levert innen {row.get('grace_minutes', 60)} minutter",
                     f"PDF: {'opprettet' if row['pdf_created'] else 'ikke bekreftet'}",
                     f"Lagring: {'bekreftet' if row['stored'] else 'ikke bekreftet'}",
-                    f"Feil: {failure_detail(row, observation)}",
+                    f"Feil: {'Rapporten kjører fortsatt; leveringsfristen er overskredet.' if observation.get('state') == 'LIVE' and same_slot(row, owner) else failure_detail(row, observation)}",
                     f"Programversjon: {APP_VERSION}",
                     f"Kjøretid: {__import__('runtime_identity').runtime_label('report_scheduler')}",
                 ]),
