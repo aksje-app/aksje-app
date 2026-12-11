@@ -121,7 +121,7 @@ def build_pairs(packet, draft, parameter, config, *, strategy_id, now, after=Non
             frame = {'engine': 'AUTONOMY', 'at': cycle['decision_at'], 'config': config,
                      'candidates': cycle['candidates']}
             frame['sha256'] = checksum(frame)
-            validate(frame)
+            validate(frame, strict=True)
     values = PARAMETERS[parameter].candidates(config[parameter])
     if len(values) != 2:
         raise ValueError('To tillatte verdier kreves for sensitivitetsanalyse')

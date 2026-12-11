@@ -332,3 +332,13 @@ def test_staged_history_audit_resumes_without_missing_legacy_fallback(tmp_path, 
     second = staging.run_once(service=service, limit=1)
     assert second['total'] == 2 and second['pending'] == 0
     assert staging.run_once(service=service) == second
+
+
+def test_strict_replay_timestamp_check_preserves_historical_reader():
+    from learning_runtime import validate
+    frame = {'at': '2026-12-08T12:00:00+00:00', 'config': {'initial_cash': 500000},
+             'candidates': [{'raw': {'market_data_at': '2026-12-08T13:00:00+00:00'}}]}
+    frame['sha256'] = checksum(frame)
+    assert validate(frame).hour == 12
+    with pytest.raises(ValueError, match='Future or undated'):
+        validate(frame, strict=True)

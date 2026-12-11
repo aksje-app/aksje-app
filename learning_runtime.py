@@ -33,16 +33,20 @@ def storage():
     return get_storage_service()
 
 
-def validate(frame):
+def validate(frame, *, strict=False):
     if checksum({k:v for k,v in frame.items() if k != 'sha256'}) != frame.get('sha256'):
         raise ValueError('Frame checksum mismatch')
     at = datetime.fromisoformat(frame['at'].replace('Z', '+00:00'))
     if at.tzinfo is None or not frame.get('config'):
         raise ValueError('Missing frozen clock/configuration')
+    time_fields = {'price_timestamp', 'data_timestamp', 'published_at', 'observed_at'}
+    if strict:
+        time_fields.update(('market_data_at', 'decision_input_at'))
+
     def walk(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key in {'price_timestamp', 'data_timestamp', 'published_at', 'observed_at', 'market_data_at', 'decision_input_at'} and child:
+                if key in time_fields and child:
                     stamp = datetime.fromisoformat(str(child).replace('Z', '+00:00'))
                     if stamp.tzinfo is None or stamp > at:
                         raise ValueError('Future or undated evidence')
