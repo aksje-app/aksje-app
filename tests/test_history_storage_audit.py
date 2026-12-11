@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from repositories.application import MarketSnapshotRepository, StrategyRunRepository
+from repositories.application import MarketSnapshotRepository, StrategyRunRepository, StrategyDecisionRepository
 from services import compact_history_codec as codec
 from services.history_storage_audit import audit_scope
 from services.nok_preparation_maintenance import run as migrate_nok, restore as restore_nok
@@ -147,3 +147,63 @@ def test_nok_migration_rolls_back_when_receipt_write_fails(pg):
         migrate_nok(pg, mode='apply', approval=dry['manifest'])
     assert pg.read_json(key) == prepared
     assert migrate_nok(pg)['manifest'] == dry['manifest']
+
+
+def test_nok_reuses_migrated_strategy_run_and_restores_exact_nested_root_order(pg, monkeypatch):
+    from services.repository_reference_maintenance import run as migrate_strategy
+
+    monkeypatch.delenv('STORAGE_COMPACT_HISTORY_ENABLED', raising=False)
+    key, prepared, _ = _preparation(pg, name='migrated-run')
+    old_run = prepared['parallel_strategy_run']
+    run = {**old_run, 'metadata': {'after_decisions': 'retained'}, 'schema_version': 1}
+    prepared = {**prepared, 'parallel_strategy_run': run}
+    pg.delete_json(version_key(old_run))
+    run_key = StrategyRunRepository._item_key(run['strategy_run_id'])
+    decision = run['decisions'][0]
+    pg.write_json_documents({
+        key: prepared, run_key: run,
+        StrategyDecisionRepository._item_key(decision['decision_id']): decision,
+    })
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute('SELECT payload FROM app_kv_store WHERE name=%s', (key,))
+        original_wire = cur.fetchone()[0]
+
+    strategy_plan = migrate_strategy(pg, name=run_key)
+    assert strategy_plan['status'] == 'DRY_RUN'
+    assert migrate_strategy(pg, name=run_key, mode='apply', approval=strategy_plan['manifest'])['status'] == 'APPLIED'
+    immutable = pg.read_json(version_key(run))
+    assert immutable == run
+    assert list(immutable) != list(run)
+    assert list(immutable)[-1] == 'decisions'
+
+    dry = migrate_nok(pg)
+    expected = dry['documents'][0]
+    assert set(expected['fields']) == {'market_snapshot', 'parallel_strategy_run'}
+    assert expected['referenced_field_orders'] == {'parallel_strategy_run': list(run)}
+    applied = migrate_nok(pg, mode='apply', approval=dry['manifest'])
+    assert applied['status'] == 'APPLIED'
+    assert applied['native_value_bytes_released'] > 0
+    assert pg.read_json(key) == prepared
+    receipt = applied['documents'][0]['receipt']
+    recovery = restore_nok(pg, receipt_key=receipt)
+    assert restore_nok(pg, receipt_key=receipt, mode='restore', approval=recovery['manifest'])['status'] == 'RESTORED'
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute('SELECT payload FROM app_kv_store WHERE name=%s', (key,))
+        assert cur.fetchone()[0] == original_wire
+
+
+def test_nok_keeps_nested_order_difference_even_when_semantically_equal(pg):
+    key, prepared, _ = _preparation(pg, name='nested-order')
+    run = prepared['parallel_strategy_run']
+    decision = run['decisions'][0]
+    changed = {**run, 'decisions': [{field: decision[field] for field in reversed(list(decision))}]}
+    assert changed == run
+    assert json.dumps(changed) != json.dumps(run)
+    pg.write_json(version_key(run), changed)
+    dry = migrate_nok(pg)
+    expected = dry['documents'][0]
+    assert set(expected['fields']) == {'market_snapshot'}
+    assert expected['referenced_field_orders'] == {}
+    applied = migrate_nok(pg, mode='apply', approval=dry['manifest'])
+    assert applied['status'] == 'APPLIED'
+    assert pg.read_json(key) == prepared

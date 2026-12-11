@@ -27,6 +27,33 @@ def _wire(value):
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _ordered(value, order):
+    if (not isinstance(value, dict) or not isinstance(order, list)
+            or any(not isinstance(field, str) for field in order)
+            or len(order) != len(set(order)) or set(order) != set(value)):
+        raise ValueError('Invalid original NOK field order')
+    return {field: value[field] for field in order}
+
+
+def _recover(value, recipe):
+    """Replay only recorded object-root orders, preserving every nested value."""
+    field_orders = recipe.get('referenced_field_orders', {})
+    if (not isinstance(field_orders, dict)
+            or set(field_orders).difference(recipe['fields'])):
+        raise ValueError('Invalid referenced NOK field order recipe')
+    restored = dict(value)
+    for field, order in field_orders.items():
+        restored[field] = _ordered(restored[field], order)
+    raw = _wire(_ordered(restored, recipe['original_order']))
+    if recipe['original_format'] == 'compact':
+        raw = codec.encode(raw)
+    elif recipe['original_format'] != 'plain':
+        raise ValueError('Invalid original NOK wire format')
+    if sha256(raw.encode()).hexdigest() != recipe['wire_sha256']:
+        raise ValueError('Exact original NOK wire checksum cannot be reconstructed')
+    return raw
+
+
 def _plan(cursor, name, *, lock=False):
     loaded = _load(cursor, name, codec.MAX_RAW, lock=lock)
     if loaded is None:
@@ -44,7 +71,7 @@ def _plan(cursor, name, *, lock=False):
         # This first migration handles plain or losslessly packed preparations.
         # Existing reference layouts require their own serialization recipe.
         return {**detail, 'classification': 'referenced_or_noncanonical_wire_preserved'}, None
-    fields = {}
+    fields, field_orders = {}, {}
     snapshot = prepared.get('market_snapshot')
     run = prepared.get('parallel_strategy_run')
     for field, value, key in (
@@ -57,8 +84,20 @@ def _plan(cursor, name, *, lock=False):
         if key is None:
             continue
         target = _load(cursor, key, codec.MAX_RAW, lock=lock)
-        if target is not None and _wire(target['value']) == _wire(value):
+        if target is None:
+            continue
+        target_value = target['value']
+        if not isinstance(target_value, dict) or set(target_value) != set(value):
+            continue
+        order = list(value)
+        # The strategy reference resolver moves its referenced decisions field
+        # to the end of the run object. Reorder this one object root only, then
+        # demand exact serialization of every nested field and array. Canonical
+        # hash equality alone would conceal additional order/value differences.
+        if _wire(_ordered(target_value, order)) == _wire(value):
             fields[field] = refs.reference(key, value)
+            if list(target_value) != order:
+                field_orders[field] = order
     if not fields:
         return detail, None
     encoded = refs.referenced_fields(prepared, fields)
@@ -68,6 +107,7 @@ def _plan(cursor, name, *, lock=False):
     detail.update(classification='candidate', value_sha256=refs.content_hash(prepared),
                   after_wire_bytes=len(wire.encode()), after_wire_sha256=sha256(wire.encode()).hexdigest(),
                   original_format=original_format, original_order=list(prepared),
+                  referenced_field_orders=field_orders,
                   fields={field: refs.reference_info(value) for field, value in fields.items()})
     reserve = len(_wire({**detail, 'manifest': '0' * 64, 'decoded_value_unchanged': True,
                          'after_native_value_bytes': len(wire.encode()) + 4}).encode()) + 1024
@@ -138,9 +178,7 @@ def run(storage, *, mode='dry-run', after='', limit=MAX_BATCH, approval=''):
                     raise RuntimeError('Report started during maintenance')
                 cur.execute('UPDATE app_kv_store SET payload=%s WHERE name=%s', (wire, name))
                 restored = _load(cur, name, codec.MAX_RAW)
-                recovered = _wire({field: restored['value'][field] for field in expected['original_order']})
-                if expected['original_format'] == 'compact':
-                    recovered = codec.encode(recovered)
+                recovered = _recover(restored['value'], expected)
                 if (restored['wire_sha256'] != expected['after_wire_sha256']
                         or refs.content_hash(restored['value']) != expected['value_sha256']
                         or sha256(recovered.encode()).hexdigest() != expected['wire_sha256']
@@ -197,16 +235,7 @@ def restore(storage, *, receipt_key, mode='dry-restore', approval=''):
             current = _load(cur, name, codec.MAX_RAW, lock=mode == 'restore')
             if current is None or current['wire_sha256'] != receipt['after_wire_sha256']:
                 raise ValueError('Recovery source changed; preserve newer state')
-            value, order = current['value'], receipt['original_order']
-            if not isinstance(order, list) or len(order) != len(set(order)) or set(order) != set(value):
-                raise ValueError('Invalid recovery field order')
-            raw = _wire({field: value[field] for field in order})
-            if receipt['original_format'] == 'compact':
-                raw = codec.encode(raw)
-            elif receipt['original_format'] != 'plain':
-                raise ValueError('Invalid original wire format')
-            if sha256(raw.encode()).hexdigest() != receipt['wire_sha256']:
-                raise ValueError('Exact original wire checksum cannot be reconstructed')
+            raw = _recover(current['value'], receipt)
             if mode == 'restore':
                 if not _lock(cur):
                     raise RuntimeError('Report started before recovery commit')
