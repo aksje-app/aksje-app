@@ -1,0 +1,24 @@
+services:
+  - type: cron
+    name: aksje-app-learning-legacy-purge
+    autoDeployTrigger: "off"
+    runtime: python
+    plan: starter
+    region: ohio
+    schedule: "0 0 1 1 *"
+    buildCommand: python -m pip install --disable-pip-version-check --no-cache-dir "psycopg2-binary==2.9.12"
+    startCommand: timeout --signal=TERM --kill-after=3s 75s python ops/purge_legacy_learning_snapshots.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.13
+      - key: STORAGE_MODE
+        value: "postgres"
+      - key: ALLOW_LOCAL_STORAGE_FALLBACK
+        value: "false"
+      - key: DATABASE_URL
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: DATABASE_URL
+      - key: LEGACY_PURGE_MANIFEST_SHA256
+        sync: false
