@@ -38,7 +38,10 @@ OSLO = ZoneInfo("Europe/Oslo")
 
 
 def _breadcrumb(stage: str, detail: Mapping[str, Any] | None = None) -> None:
-    """Persist a tiny last-known-step marker; never make learning fail."""
+    """Publish a phase marker without ever making learning fail."""
+    if os.getenv("LEARNING_WORKER_PHASE_LOG_ONLY") == "1":
+        print(f"LEARNING_PHASE stage={stage}", flush=True)
+        return
     try:
         from runtime_breadcrumbs import mark_breadcrumb
         mark_breadcrumb(str(stage), component="learning_observation_engine", detail=dict(detail or {}))

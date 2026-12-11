@@ -23,6 +23,7 @@ def main():
     print(json.dumps(result, default=str))
 
 def weekly():
+    os.environ["LEARNING_WORKER_PHASE_LOG_ONLY"] = "1"
     import json
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (1280 * 1024**2, 1280 * 1024**2))

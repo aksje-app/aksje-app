@@ -307,3 +307,12 @@ def test_weekly_cutover_reuses_a_delivered_legacy_report(tmp_path, monkeypatch):
     record = deliver(service, now=NOW)
     assert record['state'] == 'ALREADY_NOTIFIED'
     assert record['public_report_token'] == 'legacy-token'
+
+
+def test_worker_observation_logging_does_not_overwrite_scheduler_marker(monkeypatch, capsys):
+    import learning_observation_engine as engine
+    import runtime_breadcrumbs
+    monkeypatch.setenv('LEARNING_WORKER_PHASE_LOG_ONLY', '1')
+    monkeypatch.setattr(runtime_breadcrumbs, 'mark_breadcrumb', lambda *a, **k: pytest.fail('Shared scheduler write'))
+    engine._breadcrumb('learning:maintenance:daily')
+    assert 'learning:maintenance:daily' in capsys.readouterr().out
