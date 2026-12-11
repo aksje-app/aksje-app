@@ -131,6 +131,7 @@ def inventory(storage):
 def main():
     action = os.getenv('PHASE2_ACTION', 'inventory')
     if action not in ('inventory','audit-repositories','audit-history','audit-full','audit-json-compatibility',
+                      'audit-production-contracts',
                       'plan-storage','apply-storage'):
         raise ValueError('Unknown phase 2 action')
     target = os.environ['PHASE2_TARGET']
@@ -178,6 +179,12 @@ def main():
                                          emit=lambda item: emit('json_compatibility_detail',item))
         emit('json_compatibility', result)
         complete = result['status'] == 'WHOLE_DATASET_AUDITED_WITH_PREEXISTING_NONSTANDARD_JSON'
+    elif action == 'audit-production-contracts':
+        from services.production_contract_audit import audit_production_contracts
+        expected = json.loads(os.getenv('PHASE2_EXPECTED_LEARNING_HASHES', 'null'))
+        result = audit_production_contracts(storage, expected_learning_hashes=expected)
+        emit('production_contracts', result)
+        complete = result['status'] == 'AUDITED'
     elif action == 'audit-history':
         from services import compact_history_codec as codec
         from services.history_storage_audit import audit_scope

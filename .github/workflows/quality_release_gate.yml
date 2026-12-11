@@ -188,7 +188,7 @@ jobs:
             tests/test_history_storage_audit.py tests/test_canonical_report_storage.py \
             tests/test_repository_reference_maintenance.py tests/test_repository_reference_batch.py \
             tests/test_full_storage_audit.py tests/test_phase2_execution_plan.py \
-            tests/test_phase2_storage_worker.py
+            tests/test_phase2_storage_worker.py tests/test_production_contract_audit.py
       - name: Production-mode NOK lifecycle and PC/mobile exports on isolated PostgreSQL
         env:
           PYTHONPATH: .
