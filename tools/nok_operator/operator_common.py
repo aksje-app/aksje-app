@@ -40,6 +40,7 @@ def file_sha(path):
 
 
 def _read_shared_document(cursor, name, value, stored_bytes, limit):
+    from services import compact_history_codec
     from services.storage_references import resolve_references
 
     def load_targets(keys):
@@ -53,7 +54,18 @@ def _read_shared_document(cursor, name, value, stored_bytes, limit):
         if null_count or stored_bytes > limit:
             raise ValueError('Stored shared documents exceed bounded read limit: '+name)
         cursor.execute('SELECT name, payload FROM app_kv_store WHERE name=ANY(%s)', (keys,))
-        return {key: json.loads(payload) for key, payload in cursor.fetchall()}
+        targets = {}
+        for key, raw in cursor.fetchall():
+            target = json.loads(raw)
+            if compact_history_codec.can_decode(key):
+                unpacked = compact_history_codec.decode(target, limit=limit)
+                if unpacked is not None:
+                    stored_bytes += len(unpacked.encode('utf-8')) - len(raw.encode('utf-8'))
+                    if stored_bytes > limit:
+                        raise ValueError('Stored shared documents exceed bounded read limit: '+name)
+                    target = json.loads(unpacked)
+            targets[key] = target
+        return targets
 
     def validate_size(document):
         size = 0
@@ -97,7 +109,7 @@ class ReadOnlyStorage:
                     raise ValueError('Stored document exceeds bounded read limit: '+name)
                 cursor.execute('SELECT payload FROM app_kv_store WHERE name=%s', (name,))
                 value=json.loads(cursor.fetchone()[0])
-                if compact_history_codec.eligible(name):
+                if compact_history_codec.can_decode(name):
                     unpacked = compact_history_codec.decode(value, limit=limit)
                     if unpacked is not None:
                         value = json.loads(unpacked)

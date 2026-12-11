@@ -46,11 +46,15 @@ def test_storage_dry_apply_restore(monkeypatch, tmp_path):
     try:
         dry = run(storage, scope=scope, after=start, limit=1)
         assert len(dry['documents']) == 1
+        assert dry['scanned'] == sum(dry['classifications'].values()) == 1
+        assert dry['classifications'] == {'candidate': 1}
         with pytest.raises(ValueError, match='manifest'):
             run(storage, scope=scope, after=start, limit=1, mode='apply', approval='stale')
         applied = run(storage, scope=scope, after=start, limit=1, mode='apply', approval=dry['manifest'])
         assert applied['status'] == 'APPLIED'
         assert storage.read_json(key) == _payload()
+        encoded = run(storage, scope=scope, after=start, limit=1)
+        assert encoded['classifications'] == {'already_compact': 1}
         assert storage.write_json_immutable(key, {'other': True}) == _payload()
         restore = run(storage, scope=scope, after=start, limit=1, mode='dry-restore')
         assert len(restore['documents']) == 1

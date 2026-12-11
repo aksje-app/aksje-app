@@ -127,7 +127,7 @@ def _load_json_document(name,raw, *, storage=None, connection=None, read_only_sn
                       else make_loader(storage, connection=connection))
             return decode_document(value, payload_loader=loader)
         return decode_document(value)
-    if compact_history_codec.eligible(name):
+    if compact_history_codec.can_decode(name):
         unpacked = compact_history_codec.decode(value)
         if unpacked is not None:
             value = json.loads(unpacked)
@@ -219,16 +219,23 @@ class StorageService:
         return psycopg2.connect(self.database_url, connect_timeout=timeout)  # type: ignore[union-attr]
 
     def _load_reference_targets(self, keys, *, connection=None):
+        def decode(key, raw):
+            value = json.loads(raw)
+            if compact_history_codec.can_decode(key):
+                unpacked = compact_history_codec.decode(value)
+                if unpacked is not None:
+                    value = json.loads(unpacked)
+            return value
         if connection is not None:
             with connection.cursor() as cur:
                 cur.execute("SELECT name,payload FROM app_kv_store WHERE name=ANY(%s)", (keys,))
-                return {key: json.loads(raw) for key, raw in cur}
+                return {key: decode(key, raw) for key, raw in cur}
         if not self.using_postgres():
             values = {}
             for key in keys:
                 path = self.base_dir / key
                 if path.is_file():
-                    values[key] = json.loads(path.read_text(encoding="utf-8"))
+                    values[key] = decode(key, path.read_text(encoding="utf-8"))
             return values
         conn = self._conn()
         try:
@@ -269,6 +276,13 @@ class StorageService:
                     try:
                         has_shared_reader = storage_references.can_contain_references(name)
                         cur = conn.cursor()
+                        from services import canonical_report_storage
+                        if canonical_report_storage.is_result_name(name):
+                            self._lock_shared_keys(cur, {name})
+                            if canonical_report_storage.enabled(self):
+                                value = canonical_report_storage.write_immutable_result(self, conn, cur, name, data)
+                                conn.commit()
+                                return value
                         if name.startswith(storage_references.REPORT_RUN_PREFIXES):
                             self._lock_shared_keys(cur, {name})
                             cur.execute("SELECT 1 FROM app_kv_store WHERE name=%s",
@@ -873,7 +887,9 @@ class StorageService:
                         values[key] = _load_json_document(key, raw, storage=self, connection=conn)
                     elif storage_references.content_hash(data if field is None else data[field]) != expected:
                         values[key] = _load_json_document(key, raw, storage=self, connection=conn)
-                self._write_shared_rows(cursor, {name: data, **values})
+                from services.canonical_report_storage import encode_delivery
+                stored = encode_delivery(self, conn, cursor, name, data)
+                self._write_shared_rows(cursor, {name: stored, **values})
             return True
         finally:
             conn.close()
@@ -915,7 +931,7 @@ class StorageService:
                     for key, raw in existing:
                         if raw == json.dumps(immutable[key], ensure_ascii=False, default=str):
                             continue
-                        actual = storage_references.resolve_references(json.loads(raw), load_many)
+                        actual = _load_json_document(key, raw, storage=self, connection=conn)
                         expected = storage_references.resolve_references(immutable[key], load_many)
                         if storage_references.content_hash(actual) != storage_references.content_hash(expected):
                             raise storage_references.StorageReferenceError(f"checksum differs for immutable document {key}")

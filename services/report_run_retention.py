@@ -76,13 +76,20 @@ def prune(*, storage=None):
                 return {"state": "COMPLETED", "keep_per_group": KEEP, "removed": removed}
 
             cur.execute(
-                """WITH documents AS MATERIALIZED (
+                """WITH stored AS MATERIALIZED (
                        SELECT name, payload::jsonb d FROM app_kv_store WHERE name=ANY(%s)
+                   ), documents AS (
+                       SELECT name,
+                              CASE WHEN d ? '__storage_fields_v1__'
+                                   THEN d#>'{__storage_fields_v1__,document}' ELSE d END AS d,
+                              COALESCE((d#>'{__storage_fields_v1__,fields}') ? 'report_document', false)
+                                  AS shared_report_document
+                       FROM stored
                    )
                    SELECT name, jsonb_build_object(
                        'created_at', d->'created_at', 'report_state', d#>'{report_status,state}',
                        'gate', d#>'{final_release_gate,ok}', 'published', d#>'{persistence,ok}',
-                       'requires_gate', d ? 'report_document',
+                       'requires_gate', d ? 'report_document' OR shared_report_document,
                        'analysis_aborted', d->'analysis_aborted', 'test_run', d->'test_run',
                        'trigger', d->'trigger', 'supersedes_run_id', d#>'{report_revision,supersedes_run_id}')
                    FROM documents""",

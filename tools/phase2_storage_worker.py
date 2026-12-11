@@ -4,8 +4,10 @@ Run separately from the application. Database credentials stay in the runner's
 secret configuration. Output contains aggregate evidence and hashes, not data.
 """
 from contextlib import closing
+from collections import Counter
 from datetime import datetime, timezone
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import resource
@@ -28,10 +30,63 @@ def validate_target(url, expected_host, expected_database, target):
             not expected_database or parsed.hostname != expected_host or
             unquote(parsed.path.lstrip('/')) != expected_database):
         raise ValueError('Database identity does not match the explicit operator target')
-    if target not in ('isolated-restore', 'production-read-only'):
-        raise ValueError('Choose isolated-restore or production-read-only')
+    if target not in ('isolated-restore', 'production-read-only', 'production-maintenance'):
+        raise ValueError('Choose isolated-restore, production-read-only or production-maintenance')
     if target == 'isolated-restore' and expected_database == 'aksje_paper_db':
         raise ValueError('The production database cannot be labelled an isolated restore')
+    if target == 'production-maintenance' and (expected_host != 'dpg-d7p6hvn7f7vs73dlgd40-a'
+                                               or expected_database != 'aksje_paper_db'):
+        raise ValueError('Production maintenance must identify the registered production instance')
+
+
+def full_audit(storage):
+    from services.full_storage_audit import audit_all
+    progress = {'rows': 0, 'wire_bytes': 0}
+    duplicates = {'groups': 0, 'rows': 0, 'native_bytes': 0}
+    namespaces = Counter()
+    namespace_hashes = {}
+    current = {}
+
+    def finish_group():
+        if current:
+            emit('exact_duplicate_group', {**current, 'namespace_members': dict(namespaces)})
+            current.clear()
+            namespaces.clear()
+
+    def observed(item):
+        kind = item['kind']
+        if kind == 'row':
+            progress['rows'] += 1
+            progress['wire_bytes'] += item['wire_bytes']
+            scope_key = (item['table'], item['namespace'])
+            digest = namespace_hashes.setdefault(scope_key, sha256())
+            digest.update(json.dumps([item['name'], item['id'], item['wire_sha256']],
+                                     ensure_ascii=True, separators=(',', ':')).encode())
+            digest.update(b'\n')
+            if not item.get('json_valid'):
+                emit('audit_exception', item)
+            elif progress['rows'] % 25000 == 0:
+                emit('audit_progress', progress)
+        elif kind == 'namespace':
+            digest = namespace_hashes[(item['table'], item['namespace'])]
+            emit('full_namespace', {**item, 'raw_identity_sha256': digest.hexdigest()})
+        elif kind == 'duplicate_group':
+            finish_group()
+            current.update(item)
+            duplicates['groups'] += 1
+            duplicates['rows'] += item['rows']
+            duplicates['native_bytes'] += item['total_native_value_bytes']
+        elif kind == 'duplicate_member':
+            parts = item['name'].split('/')
+            namespace = '/'.join(parts[:2])
+            namespaces[item['table'] + ':' + namespace] += 1
+
+    result = audit_all(storage, statement_timeout_seconds=120,
+                       max_snapshot_seconds=3000, emit=observed)
+    finish_group()
+    emit('full_audit', result)
+    emit('exact_duplicate_totals', duplicates)
+    return result['status'] == 'AUDITED'
 
 
 def inventory(storage):
@@ -75,12 +130,15 @@ def inventory(storage):
 
 def main():
     action = os.getenv('PHASE2_ACTION', 'inventory')
-    if action not in ('inventory','audit-repositories','audit-history'):
-        raise ValueError('Unknown read-only phase 2 action')
+    if action not in ('inventory','audit-repositories','audit-history','audit-full',
+                      'plan-storage','apply-storage'):
+        raise ValueError('Unknown phase 2 action')
     target = os.environ['PHASE2_TARGET']
     expected_host = os.environ['PHASE2_EXPECTED_HOST']
     expected_database = os.environ['PHASE2_EXPECTED_DATABASE']
     validate_target(os.environ.get('DATABASE_URL',''), expected_host, expected_database, target)
+    if action in ('plan-storage', 'apply-storage') and target == 'production-read-only':
+        raise ValueError('Read-only target cannot persist or execute maintenance plans')
     storage = StorageService(mode='postgres', allow_local_fallback=False, initialize_schema=False)
     with closing(storage._conn()) as conn:
         conn.set_session(readonly=True)
@@ -103,11 +161,14 @@ def main():
             repositories = [repository for repository in repositories if repository.key == key]
         if not repositories:
             raise ValueError('Unknown repository scope')
-        results = audit_all(storage,repositories,statement_timeout_seconds=120 if target=='isolated-restore' else 5)
+        results = audit_all(storage,repositories,
+                            statement_timeout_seconds=120 if target=='isolated-restore' else 5,
+                            emit=lambda result: emit('repository_audit', result))
         for result in results:
-            emit('repository_audit',result)
             complete = complete and result['status']=='AUDITED'
-    else:
+    elif action == 'audit-full':
+        complete = full_audit(storage)
+    elif action == 'audit-history':
         from services import compact_history_codec as codec
         from services.history_storage_audit import audit_scope
         key = os.getenv('PHASE2_SCOPE','all')
@@ -116,6 +177,20 @@ def main():
             result = audit_scope(storage,scope)
             emit('history_audit',result)
             complete = complete and result['status']=='AUDITED'
+    else:
+        from services import phase2_execution_plan as plans
+        identity = {'host': expected_host, 'database': expected_database, 'target': target}
+        if action == 'plan-storage':
+            result = plans.create_plan(storage, stage=os.environ['PHASE2_STAGE'],
+                                       scope=os.getenv('PHASE2_SCOPE',''), identity=identity,
+                                       commit=os.getenv('RENDER_GIT_COMMIT','unknown'), emit=emit)
+            plans.save_plan(storage, result)
+            emit('plan_ready', plans.summary(result))
+        else:
+            result = plans.execute_plan(storage, approval=os.environ['PHASE2_APPROVAL'],
+                                        identity=identity, commit=os.getenv('RENDER_GIT_COMMIT','unknown'), emit=emit)
+            emit('application_result', result)
+            complete = result['status'] == 'COMPLETE'
     emit('finished', {'complete':complete,'elapsed_seconds':round(monotonic()-start,3),
                       'peak_rss_kib':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss})
     return 0 if complete else 1

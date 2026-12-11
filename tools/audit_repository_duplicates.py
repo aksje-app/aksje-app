@@ -229,7 +229,7 @@ def _audit_repository(storage, conn, repository, max_item_bytes):
         }
 
 
-def audit_all(storage, repositories, *, max_item_bytes=DEFAULT_ITEM_MIB * CHUNK, statement_timeout_seconds=5):
+def audit_all(storage, repositories, *, max_item_bytes=DEFAULT_ITEM_MIB * CHUNK, statement_timeout_seconds=5, emit=None):
     """Compare every selected repository in one repeatable, read-only snapshot."""
     if not 1 <= statement_timeout_seconds <= 120:
         raise ValueError("Statement timeout must be between 1 and 120 seconds")
@@ -241,7 +241,13 @@ def audit_all(storage, repositories, *, max_item_bytes=DEFAULT_ITEM_MIB * CHUNK,
             cur.execute("SHOW server_encoding")
             if cur.fetchone()[0] != 'UTF8':
                 raise ValueError('Audit requires a UTF-8 database')
-            return [_audit_repository(storage, conn, repository, max_item_bytes) for repository in repositories]
+            results = []
+            for repository in repositories:
+                result = _audit_repository(storage, conn, repository, max_item_bytes)
+                results.append(result)
+                if emit is not None:
+                    emit(result)
+            return results
 
 
 def audit(storage, repository):
@@ -265,9 +271,8 @@ def main():
     if not repositories:
         parser.error('unknown repository key')
     results = audit_all(storage, repositories, max_item_bytes=args.max_item_mib * CHUNK,
-                        statement_timeout_seconds=120 if args.isolated_restore else 5)
-    for result in results:
-        print(json.dumps(result))
+                        statement_timeout_seconds=120 if args.isolated_restore else 5,
+                        emit=lambda result: print(json.dumps(result), flush=True))
     return 1 if any(result['status'] != 'AUDITED' for result in results) else 0
 
 

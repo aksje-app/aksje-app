@@ -28,6 +28,14 @@ def eligible(name):
     return any(name.startswith(prefix) and _DOCUMENT.fullmatch(name[len(prefix):]) for prefix in SCOPES)
 
 
+def can_decode(name):
+    return eligible(name) or bool(re.fullmatch(r'storage_shared/v1/[0-9a-f]{64}\.json', name))
+
+
+def writer_enabled():
+    return os.getenv('STORAGE_COMPACT_HISTORY_ENABLED', '').lower() in {'1', 'true'}
+
+
 def encode(raw):
     value = raw.encode('utf-8')
     if not MIN_RAW <= len(value) <= MAX_RAW:
@@ -43,7 +51,7 @@ def encode(raw):
 
 
 def encode_write(name, raw):
-    if os.getenv('STORAGE_COMPACT_HISTORY_ENABLED', '').lower() in {'1', 'true'} and eligible(name):
+    if writer_enabled() and eligible(name):
         return encode(raw)
     return raw
 

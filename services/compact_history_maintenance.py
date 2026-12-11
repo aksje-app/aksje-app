@@ -1,6 +1,7 @@
 """Bounded, reversible storage-only migration for explicitly scoped documents."""
 
 from contextlib import closing
+from collections import Counter
 from hashlib import sha256
 import json
 from time import monotonic
@@ -22,33 +23,61 @@ def _read_batch(cursor, scope, after, limit):
     return [row[0] for row in cursor.fetchall()]
 
 
-def _candidate(cursor, name, *, restore=False):
+def _inspect(cursor, name, *, restore=False):
+    """Classify every visited row, including rows intentionally left unchanged."""
     cursor.execute("""
-        SELECT payload, pg_column_size(payload) FROM app_kv_store
-        WHERE name=%s AND octet_length(payload) BETWEEN %s AND %s
-    """, (name, codec.MIN_RAW if not restore else 0, codec.MAX_RAW))
+        SELECT octet_length(payload), pg_column_size(payload), left(payload, 96)
+        FROM app_kv_store WHERE name=%s
+    """, (name,))
     row = cursor.fetchone()
-    if not row or not codec.eligible(name):
-        return None
-    raw, native_bytes = row
-    decoded = codec.decode(json.loads(raw)) if restore or raw.startswith(
-        '{"' + codec.MARKER + '":'
-    ) else None
+    detail = {'name': name, 'classification': 'missing', 'wire_bytes': 0, 'native_value_bytes': 0}
+    if not row:
+        return detail, None
+    size, native_bytes, prefix = row
+    detail.update(wire_bytes=size, native_value_bytes=native_bytes)
+    if not codec.eligible(name):
+        detail['classification'] = 'outside_document_scope'
+        return detail, None
+    if size > codec.MAX_RAW:
+        detail['classification'] = 'oversized_preserved'
+        return detail, None
+    encoded = codec.MARKER in prefix
+    if size < codec.MIN_RAW and not encoded:
+        detail['classification'] = 'small_preserved' if not restore else 'plain_preserved'
+        return detail, None
+    cursor.execute('SELECT payload FROM app_kv_store WHERE name=%s', (name,))
+    row = cursor.fetchone()
+    if row is None:
+        detail['classification'] = 'missing'
+        return detail, None
+    raw = row[0]
+    detail['sha256'] = sha256(raw.encode()).hexdigest()
+    decoded = codec.decode(json.loads(raw)) if restore or encoded else None
     if restore:
-        return (raw, decoded, native_bytes) if decoded is not None else None
+        detail['classification'] = 'candidate' if decoded is not None else 'plain_preserved'
+        return detail, (raw, decoded, native_bytes) if decoded is not None else None
     if decoded is not None:
-        return None
+        detail['classification'] = 'already_compact'
+        return detail, None
     stored = codec.encode(raw)
     # Old TOAST bytes are already compressed. Require a conservative win even
     # before PostgreSQL applies storage compression to the new representation.
-    if stored == raw or len(stored) + 4 >= native_bytes * 0.90:
-        return None
+    # Reserve space for the immutable receipt and its heap/index entry before
+    # declaring a candidate; a tiny value saving must not grow the database.
+    if stored == raw or len(stored) + 2048 >= native_bytes * 0.90:
+        detail['classification'] = 'insufficient_native_saving'
+        return detail, None
     if codec.decode(json.loads(stored)) != raw:
         raise ValueError('Exact restoration failed')
-    return raw, stored, native_bytes
+    detail['classification'] = 'candidate'
+    return detail, (raw, stored, native_bytes)
 
 
-def _backup_receipt(cursor, name, mode, source, stored, manifest):
+def _candidate(cursor, name, *, restore=False):
+    return _inspect(cursor, name, restore=restore)[1]
+
+
+def _backup_receipt(cursor, name, mode, source, stored, manifest, before_native, after_native):
     # The compacted document is also its own byte-exact recovery copy.
     # Keep the original digest separately so recovery is independently audited.
     raw = stored if mode == 'restore' else source
@@ -57,12 +86,15 @@ def _backup_receipt(cursor, name, mode, source, stored, manifest):
         'original_sha256': sha256(raw.encode()).hexdigest(),
         'wire_sha256': sha256(stored.encode()).hexdigest(),
         'before_bytes': len(source.encode()), 'after_bytes': len(stored.encode()),
+        'before_native_value_bytes': before_native, 'after_native_value_bytes': after_native,
     }
-    key = STATE_PREFIX + 'receipts/' + mode + '/' + sha256(name.encode()).hexdigest() + '.json'
+    key = STATE_PREFIX + 'receipts/' + mode + '/' + sha256(name.encode()).hexdigest() + '/' + manifest + '.json'
     cursor.execute("""
         INSERT INTO app_kv_store(name,payload,updated_at) VALUES (%s,%s,NOW()::text)
-        ON CONFLICT(name) DO UPDATE SET payload=EXCLUDED.payload,updated_at=EXCLUDED.updated_at
+        ON CONFLICT(name) DO NOTHING
     """, (key, json.dumps(receipt, separators=(',', ':'))))
+    cursor.execute('SELECT pg_column_size(payload) FROM app_kv_store WHERE name=%s', (key,))
+    return key, cursor.fetchone()[0]
 
 
 def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SIZE):
@@ -80,11 +112,13 @@ def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SI
         raise ValueError('Invalid batch limit')
 
     result = {'mode': mode, 'scope': scope, 'after': after, 'next': after, 'scanned': 0,
-              'documents': [], 'database_bytes': 0, 'complete': False}
+              'documents': [], 'observations': [], 'classifications': {},
+              'scanned_wire_bytes': 0, 'scanned_native_value_bytes': 0,
+              'database_bytes': 0, 'complete': False}
     start = monotonic()
     # A dry run never locks or updates application data.
     with closing(storage._conn()) as conn:
-        conn.set_session(readonly=True)
+        conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
         with conn, conn.cursor() as cursor:
             _bound(cursor)
             if not _lock(cursor):
@@ -96,7 +130,10 @@ def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SI
             for name in names:
                 if monotonic() - start >= TIME_BUDGET:
                     break
-                candidate = _candidate(cursor, name, restore=restoring)
+                observation, candidate = _inspect(cursor, name, restore=restoring)
+                result['observations'].append(observation)
+                result['scanned_wire_bytes'] += observation['wire_bytes']
+                result['scanned_native_value_bytes'] += observation['native_value_bytes']
                 result['scanned'] += 1
                 result['next'] = name
                 if candidate is None:
@@ -108,14 +145,18 @@ def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SI
                     'after_bytes': len(stored.encode()),
                 })
         result['complete'] = result['scanned'] == len(names) and len(names) < limit
-        result['manifest'] = sha256(json.dumps(result['documents'], sort_keys=True).encode()).hexdigest()
+        result['classifications'] = dict(Counter(item['classification'] for item in result['observations']))
+        # Bind approval to its scope and operation even for an empty batch.
+        manifest = {'operation': 'restore' if restoring else 'apply', 'scope': scope,
+                    'after': after, 'next': result['next'], 'documents': result['documents']}
+        result['manifest'] = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         if dry:
             result['status'] = 'DRY_RUN'
             return result
 
         if approval != result['manifest']:
             raise ValueError('Current candidates differ from the approved manifest')
-        conn.set_session(readonly=False)
+        conn.set_session(readonly=False, isolation_level='READ COMMITTED')
         with conn, conn.cursor() as cursor:
             _bound(cursor)
             if not _lock(cursor):
@@ -138,7 +179,15 @@ def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SI
                 actual, native = cursor.fetchone()
                 if actual != stored or (mode == 'apply' and native >= item['before_toast_bytes']):
                     raise ValueError('Read-back or physical payload-size check failed')
-                _backup_receipt(cursor, name, mode, source, stored, approval)
+                receipt_key, receipt_native = _backup_receipt(
+                    cursor, name, mode, source, stored, approval, item['before_toast_bytes'], native)
+                if mode == 'apply' and native + receipt_native + 512 >= item['before_toast_bytes']:
+                    raise ValueError('Native gain does not cover receipt and row overhead')
                 item['after_toast_bytes'] = native
+                item['receipt_native_value_bytes'] = receipt_native
+                item['receipt'] = receipt_key
         result['status'] = 'APPLIED' if mode == 'apply' else 'RESTORED'
+        result['native_value_bytes_released'] = sum(
+            item['before_toast_bytes'] - item['after_toast_bytes'] - item['receipt_native_value_bytes']
+            for item in result['documents'])
         return result

@@ -35,12 +35,15 @@ def _load(cursor, name, limit, *, lock=False):
     if raw is None:
         raise AuditBudgetExceeded('Source or reference exceeds the document budget')
     value = json.loads(raw)
-    if codec.eligible(name):
+    if codec.can_decode(name):
         decoded = codec.decode(value, limit=limit)
         if decoded is not None:
             value = json.loads(decoded)
 
+    reference_bytes = 0
+
     def load_many(keys):
+        nonlocal reference_bytes
         found = {}
         for key in keys:
             cursor.execute("""
@@ -51,11 +54,17 @@ def _load(cursor, name, limit, *, lock=False):
             if target is not None:
                 if target[0] is None:
                     raise AuditBudgetExceeded('Reference exceeds the document budget')
-                decoded_target = json.loads(target[0])
-                if codec.eligible(key):
+                target_raw = target[0]
+                decoded_target = json.loads(target_raw)
+                if codec.can_decode(key):
                     unpacked = codec.decode(decoded_target, limit=limit)
                     if unpacked is not None:
-                        decoded_target = json.loads(unpacked)
+                        target_raw = unpacked
+                reference_bytes += len(target_raw.encode())
+                if reference_bytes > limit:
+                    raise AuditBudgetExceeded('Combined references exceed the document budget')
+                if target_raw != target[0]:
+                    decoded_target = json.loads(target_raw)
                 found[key] = decoded_target
         return found
 

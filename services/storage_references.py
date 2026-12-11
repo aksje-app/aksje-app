@@ -57,6 +57,7 @@ def can_contain_references(name: str) -> bool:
         "investment_pipeline/latest_run.json",
     } or name.startswith((
         _VERSION_PREFIX,
+        "autonomi_core/learning_reporting/results/",
         "autonomous_portfolio/nok_preparation/",
         "investment_pipeline/proposals/",
         "investment_pipeline/runs/",
