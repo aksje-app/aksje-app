@@ -162,8 +162,10 @@ def main():
             repositories = [repository for repository in repositories if repository.key == key]
         if not repositories:
             raise ValueError('Unknown repository scope')
+        # Full audits may use the controlled maintenance window. The live
+        # read-only policy stays bounded; validate_target guards production identity.
         results = audit_all(storage,repositories,
-                            statement_timeout_seconds=120 if target=='isolated-restore' else 5,
+                            statement_timeout_seconds=120 if target in ('isolated-restore', 'production-maintenance') else 5,
                             emit=lambda result: emit('repository_audit', result))
         for result in results:
             complete = complete and result['status']=='AUDITED'
