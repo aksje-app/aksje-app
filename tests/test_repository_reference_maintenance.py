@@ -106,6 +106,77 @@ def test_full_audit_validates_individuals_absent_from_aggregate(postgres, monkey
             postgres.delete_json(key)
 
 
+@pytest.mark.parametrize('invalid_identity', [False, True])
+@pytest.mark.parametrize('seconds_per_element,expected_keepalives', [(31.0, 3), (1.0, 1)])
+def test_full_audit_keeps_same_readonly_snapshot_during_few_large_elements(
+        postgres, monkeypatch, invalid_identity, seconds_per_element, expected_keepalives):
+    import psycopg2
+    from tools import audit_repository_duplicates as auditor
+
+    suffix = uuid4().hex
+    class ScopedRepository(StrategyDecisionRepository):
+        ITEM_PREFIX = StrategyDecisionRepository.ITEM_PREFIX + '/' + suffix
+    repository = ScopedRepository(postgres)
+    repository._key = 'repositories/audit-heartbeat-' + suffix + '.json'
+    repository.INDEX_KEY = 'repositories/audit-heartbeat-index-' + suffix + '.json'
+    entries = [{'decision_id': suffix + str(index), 'large': 'Å' * 131072, 'ordinal': index}
+               for index in range(3)]
+    if invalid_identity:
+        for entry in entries:
+            entry.pop('decision_id')
+    individual = {'decision_id': suffix + '0', 'large': 'Å' * 131072, 'ordinal': 0}
+    keys = [repository.key, repository._item_key(individual['decision_id'])]
+    observed = []
+    clock = {'now': 0.0}
+    original_connect = psycopg2.connect
+    original_iterator = StorageService._iter_local_json_array
+
+    class RecordingCursor(psycopg2.extensions.cursor):
+        def execute(self, query, parameters=None):
+            result = super().execute(query, parameters)
+            if query == 'SELECT 1':
+                super().execute("""SELECT current_setting('transaction_read_only'),
+                    current_setting('transaction_isolation'),
+                    current_setting('idle_in_transaction_session_timeout'),
+                    txid_current_snapshot()::text""")
+                observed.append((clock['now'], self.connection.get_backend_pid(), *self.fetchone()))
+            return result
+
+    def slow_elements(path, *, strict=False):
+        for entry in original_iterator(path, strict=strict):
+            clock['now'] += seconds_per_element
+            yield entry
+
+    try:
+        postgres.write_json(repository.key, entries)
+        postgres.write_json(keys[1], individual)
+        originals = {key: _raw(postgres, key) for key in keys}
+        expected = auditor.audit(postgres, repository)
+        with monkeypatch.context() as patch:
+            patch.setattr(auditor, 'monotonic', lambda: clock['now'])
+            patch.setattr(StorageService, '_iter_local_json_array', staticmethod(slow_elements))
+            patch.setattr(psycopg2, 'connect', lambda *args, **kwargs: original_connect(
+                *args, cursor_factory=RecordingCursor, **kwargs))
+            result = auditor.audit(postgres, repository)
+        assert result == expected
+        assert result['aggregate_rows'] == 3
+        assert result['individual_rows'] == 1
+        if invalid_identity:
+            assert result['records'] == {'invalid_identity': 3}
+        else:
+            assert result['records'] == {'identical': 1, 'legacy_only': 2}
+        assert len(observed) == expected_keepalives
+        if seconds_per_element > 5:
+            assert clock['now'] - observed[0][0] > 60
+        assert len({row[1] for row in observed}) == 1
+        assert len({row[5] for row in observed}) == 1
+        assert all(row[2:5] == ('on', 'repeatable read', '1min') for row in observed)
+        assert {key: _raw(postgres, key) for key in keys} == originals
+    finally:
+        for key in keys:
+            postgres.delete_json(key)
+
+
 def test_shared_migration_preserves_values_order_newer_decisions_and_exact_rollback(postgres):
     key, value, sources = _fixture(postgres)
     # The latest authoritative item is different from this run's embedded past

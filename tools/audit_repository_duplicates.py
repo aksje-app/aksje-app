@@ -10,6 +10,7 @@ import sqlite3
 import struct
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -176,7 +177,15 @@ def _audit_repository(storage, conn, repository, max_item_bytes):
         inventory, item_digest, fields, metadata_mirrors = _inventory_items(storage, conn, repository, local, max_item_bytes)
         results = Counter()
         order = sha256()
+        last_keepalive = monotonic()
         for ordinal, entry in enumerate(storage._iter_local_json_array(path, strict=True)):
+            # A small number of large records can take longer than the server's
+            # idle cutoff. Keep this same read-only snapshot alive by elapsed
+            # time, including records rejected below for an invalid identity.
+            if ordinal % 1000 == 0 or monotonic() - last_keepalive >= 5:
+                local.commit()
+                cur.execute('SELECT 1')
+                last_keepalive = monotonic()
             checksum = content_hash(entry)
             order.update(bytes.fromhex(checksum))
             identifier = entry.get(repository.id_field) if isinstance(entry, dict) else None
@@ -199,11 +208,6 @@ def _audit_repository(storage, conn, repository, max_item_bytes):
                         local.execute('INSERT OR IGNORE INTO identical_unindexed(key) VALUES (?)', (key,))
                 else:
                     results['different'] += 1
-            if ordinal % 1000 == 0:
-                local.commit()
-                # Keep a long CPU-only local comparison from exceeding the
-                # database idle timeout while retaining the same snapshot.
-                cur.execute('SELECT 1')
         local.commit()
         unpaired = local.execute('SELECT COUNT(*) FROM items WHERE paired=0').fetchone()[0]
         unindexed = local.execute('SELECT COUNT(*) FROM identical_unindexed').fetchone()[0]
