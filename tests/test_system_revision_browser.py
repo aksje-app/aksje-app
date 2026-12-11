@@ -108,6 +108,13 @@ def test_autonomy_workspace_rendering(app_server,width,slug,label):
         page.get_by_text('Aktiv arbeidsflate: '+label+'.',exact=False).first.wait_for(timeout=20000)
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=30000)
         assert not page.locator('[data-testid="stException"]').count()
+        if slug == 'learning_portfolio':
+            page.get_by_role('heading', name='Learning 2.0', exact=True).wait_for()
+            page.get_by_role('button', name='Bestill manuell evaluering').wait_for()
+            panel = page.locator('[data-testid="stExpander"]').filter(has_text='Minste investeringsscore · IKKE TESTET')
+            panel.locator('summary').click()
+            page.get_by_text('Produksjonsverdi 73.0', exact=False).wait_for()
+            assert panel.bounding_box()['width'] <= width
         browser.close()
 
 

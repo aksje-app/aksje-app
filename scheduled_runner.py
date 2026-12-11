@@ -693,35 +693,11 @@ def _run_once_locked() -> dict[str, Any]:
             return False
         return True
 
-    # Learning maintenance is non-time-critical. It intentionally runs after
-    # the Paper scanner so a long observation-maintenance pass can never delay
-    # a due 15-minute market scan by tens of minutes.
-    try:
-        from runtime_memory import release_process_memory
-        release_process_memory("scheduled_runner:before_learning_observations")
-        if _optional_memory_ready("learning_observation_maintenance"):
-            from learning_observation_engine import run_learning_maintenance
-            mark_breadcrumb("scheduler:learning_maintenance:before", component="scheduled_runner")
-            with _phase_timing(state, "learning_observations"):
-                state["learning_observation_maintenance"] = dict(run_learning_maintenance() or {})
-            mark_breadcrumb("scheduler:learning_maintenance:after", component="scheduled_runner", detail={"status": (state.get("learning_observation_maintenance") or {}).get("status")})
-    except Exception as exc:
-        state["learning_observation_maintenance"] = {"status":"FAILED","error":f"{type(exc).__name__}: {str(exc)[:500]}","production_changed":False}
-    try:
-        from controlled_parameter_learning import learning_guard_snapshot
-        with _phase_timing(state, "controlled_learning_guard"):
-            state["controlled_learning_guard"] = learning_guard_snapshot(notify=True)
-    except Exception as exc:
-        state["controlled_learning_guard"] = {"status": "FAILED", "error": str(exc)[:500]}
-
-    # Optional paired experiments run after trading, in a killable child.
-    try:
-        if _optional_memory_ready("learning_shadow"):
-            from learning_shadow_scheduler import run_shadow_job
-            with _phase_timing(state, "learning_shadow"):
-                state["learning_shadow"] = run_shadow_job()
-    except Exception as exc:
-        state["learning_shadow"] = {"status": "FAILED", "error": str(exc)[:300], "production_changed": False}
+    # The dedicated learning cron owns optional observation processing, parameter
+    # evaluation and weekly PDF delivery. Trade-time risk controls run in the
+    # existing portfolio engines, before this point.
+    state["learning_observation_maintenance"] = {"status": "INDEPENDENT_WORKER"}
+    state["learning_shadow"] = {"status": "INDEPENDENT_WORKER"}
 
     # Optional fund batch runs last in the same execution lane, below mandatory trading.
     try:
@@ -820,38 +796,10 @@ def _run_once_locked() -> dict[str, Any]:
     except Exception as exc:
         state["learning_price_archive"] = {"state": "FAILED", "error_type": type(exc).__name__}
 
-    # Bounded historical acquisition; always advisory and isolated from trades.
-    try:
-        if _optional_memory_ready("strategy_history"):
-            from strategy_history_worker import run_once as run_strategy_history
-            with _phase_timing(state, "strategy_history"):
-                state["strategy_history"] = run_strategy_history()
-    except Exception as exc:
-        state["strategy_history"] = {"status":"FAILED","reason":str(exc)[:250]}
-
-    try:
-        if _optional_memory_ready("staged_entry_audit"):
-            from staged_entry_history_audit import run_once as audit_staging
-            with _phase_timing(state, "staged_entry_audit"):
-                state["staged_entry_audit"] = audit_staging()
-    except Exception as exc:
-        state["staged_entry_audit"] = {"status":"FAILED","reason":type(exc).__name__}
-
-    try:
-        if _optional_memory_ready("portfolio_historical_optimization"):
-            from portfolio_history_optimizer import run_once as optimize_history
-            with _phase_timing(state, "portfolio_historical_optimization"):
-                state["portfolio_historical_optimization"] = optimize_history()
-    except Exception as exc:
-        state["portfolio_historical_optimization"] = {"status":"FAILED","reason":type(exc).__name__}
-
-    try:
-        if _optional_memory_ready("historical_research_notifications"):
-            from services.history_research_notifications import run_once as notify_history
-            with _phase_timing(state, "historical_research_notifications"):
-                state["historical_research_notifications"] = notify_history()
-    except Exception as exc:
-        state["historical_research_notifications"] = {"status":"FAILED","reason":type(exc).__name__}
+    # Autonomy and Super Portfolio learning research run on the learning cron.
+    for name in ("strategy_history", "staged_entry_audit", "portfolio_historical_optimization",
+                 "historical_research_notifications"):
+        state[name] = {"status": "INDEPENDENT_WORKER"}
 
     try:
         if _optional_memory_ready("superfund_historical_research"):

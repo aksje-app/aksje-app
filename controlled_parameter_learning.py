@@ -871,7 +871,7 @@ def generate_management_report(force: bool = False) -> dict[str, Any] | None:
         return None
     last = _parse_time(state.get("last_management_report_at"))
     now = datetime.now(timezone.utc).astimezone()
-    due_hours = 24 if frequency == "DAILY" else 24 * 7
+    due_hours = 24 * 7
     if not force and last and (now - last).total_seconds() < due_hours * 3600:
         return None
     ordinary_trades = _closed_trades()
@@ -983,18 +983,9 @@ def generate_management_report(force: bool = False) -> dict[str, Any] | None:
 
 
 def run_automatic_learning_if_due(trigger: str = "APP", force: bool = False) -> dict[str, Any]:
-    state = load_state()
-    if not state.get("enabled") or not state.get("automatic_evaluation", True):
-        return {"ran": False, "reason": "Læring eller automatisk evaluering er av"}
-    last = _parse_time(state.get("last_evaluation_at"))
-    interval = max(1, int(state.get("evaluation_interval_minutes", 60)))
-    now = datetime.now(timezone.utc).astimezone()
-    if not force and last and (now - last).total_seconds() < interval * 60:
-        generate_management_report(False)
-        return {"ran": False, "reason": "Ikke forfalt"}
-    result = evaluate_learning(trigger=trigger)
-    report = generate_management_report(False)
-    return {"ran": True, "evaluation": result, "management_report": report}
+    # Compatibility entry point for older consumers. The durable worker owns evaluation.
+    return {"ran": False, "reason": "Learning 2.0: separat ukentlig evaluering",
+            "production_changed": False}
 
 
 def proposal_lifecycle() -> list[dict[str, Any]]:

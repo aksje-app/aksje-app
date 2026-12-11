@@ -22,5 +22,69 @@ def main():
         result['backfill'] = {'status': 'DEFERRED_CPU_BUDGET'}
     print(json.dumps(result, default=str))
 
+def weekly():
+    os.environ["LEARNING_WORKER_PHASE_LOG_ONLY"] = "1"
+    import json
+    import resource
+    from datetime import datetime, timezone
+    resource.setrlimit(resource.RLIMIT_AS, (1280 * 1024**2, 1280 * 1024**2))
+    resource.setrlimit(resource.RLIMIT_CPU, (100, 105))
+    from learning_prospective import advance as collect_day
+    from learning_weekly_runtime import run, worker_lock
+    from learning_weekly_report import deliver
+    from learning_observation_engine import run_learning_maintenance
+    from services.storage_service import get_storage_service
+    service = get_storage_service()
+    with worker_lock(service) as acquired:
+        if not acquired:
+            print(json.dumps({'status': 'BUSY'}))
+            return
+        result = run(service)
+        report = deliver(service)
+        collection = {}
+        if process_time() < 35:
+            try:
+                collection = collect_day(service, now=datetime.now(timezone.utc))
+            except Exception as exc:
+                collection = {'status': type(exc).__name__}
+        observations = {'status': 'DEFERRED_CPU_BUDGET'}
+        if process_time() < 55:
+            observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
+        intake = {}
+        if process_time() < 35:
+            from learning_source_intake import advance_forward_queue, journal_readiness
+            from learning_source_replay import JOURNAL_STATUS, advance_one
+            try:
+                queued = advance_forward_queue(service, now=datetime.now(timezone.utc))
+                intake = advance_one(service) if process_time() < 35 else {}
+                if queued:
+                    intake['forward_queue'] = queued
+                readiness = journal_readiness(service)
+                previous = service.read_json(JOURNAL_STATUS, {}) or {}
+                if (previous.get('status'), previous.get('source_event_sha256')) != (
+                        readiness['status'], readiness.get('source_event_sha256')):
+                    service.write_json(JOURNAL_STATUS, readiness)
+            except Exception as exc:
+                intake = {'status': type(exc).__name__}
+        research = {}
+        if process_time() < 55:
+            from staged_entry_history_audit import run_once as audit_staging
+            from strategy_history_worker import run_once as history
+            from portfolio_history_optimizer import run_once as optimize
+            from services.history_research_notifications import run_once as notify
+            for name, operation in (('staged_entry_audit', audit_staging), ('strategy_history', history),
+                                    ('portfolio_historical_optimization', optimize),
+                                    ('historical_research_notifications', notify)):
+                if process_time() >= 55:
+                    research[name] = 'DEFERRED_CPU_BUDGET'
+                    break
+                try:
+                    research[name] = operation().get('status')
+                except Exception as exc:
+                    research[name] = type(exc).__name__
+        print(json.dumps({'evaluation': result, 'delivery': report.get('state', report.get('status')),
+                          'observations': observations.get('status'), 'research': research, 'intake': intake, 'collection': collection}, default=str))
+
+
 if __name__ == '__main__':
-    main()
+    weekly() if sys.argv[1:] == ['--weekly'] else main()

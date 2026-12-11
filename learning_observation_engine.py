@@ -38,7 +38,10 @@ OSLO = ZoneInfo("Europe/Oslo")
 
 
 def _breadcrumb(stage: str, detail: Mapping[str, Any] | None = None) -> None:
-    """Persist a tiny last-known-step marker; never make learning fail."""
+    """Publish a phase marker without ever making learning fail."""
+    if os.getenv("LEARNING_WORKER_PHASE_LOG_ONLY") == "1":
+        print(f"LEARNING_PHASE stage={stage}", flush=True)
+        return
     try:
         from runtime_breadcrumbs import mark_breadcrumb
         mark_breadcrumb(str(stage), component="learning_observation_engine", detail=dict(detail or {}))
@@ -1098,7 +1101,7 @@ def _weekly_due(now: datetime) -> bool:
 
 
 @tracked_job('Autonomi · læringsvedlikehold')
-def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader|None=None)->dict[str,Any]:
+def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader|None=None,legacy_reports=True,legacy_baseline=True)->dict[str,Any]:
     current=now or datetime.now(timezone.utc)
     result={"status":"COMPLETED","daily":{"status":"NOT_DUE"},
             "weekly":{"status":"NOT_DUE","notification":{"attempted":False,"sent":False},
@@ -1151,7 +1154,7 @@ def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader
     if last_attempt:
         try: retry_due=(current.astimezone(timezone.utc)-datetime.fromisoformat(last_attempt.replace("Z","+00:00")).astimezone(timezone.utc)).total_seconds()>=21600
         except Exception: retry_due=True
-    baseline_due = not (isinstance(baseline,Mapping) and baseline.get("report_id")) and retry_due and (local.hour<6 or local.weekday()>=5)
+    baseline_due = legacy_baseline and not (isinstance(baseline,Mapping) and baseline.get("report_id")) and retry_due and (local.hour<6 or local.weekday()>=5)
     _breadcrumb("learning:maintenance:baseline_due", {"due": baseline_due, "retry_due": retry_due})
     baseline = {}
     _release_memory("learning_maintenance_before_baseline")
@@ -1162,7 +1165,7 @@ def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader
         _release_memory("learning_maintenance_after_baseline")
 
     _breadcrumb("learning:maintenance:weekly_due:before")
-    weekly_due = _weekly_due(current)
+    weekly_due = legacy_reports and _weekly_due(current)
     _breadcrumb("learning:maintenance:weekly_due:after", {"due": weekly_due})
     if weekly_due:
         _breadcrumb("learning:maintenance:weekly_refresh:before")
@@ -1174,7 +1177,7 @@ def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader
         result["weekly"]=generate_weekly_report(now=current)
         _breadcrumb("learning:maintenance:weekly_report:after", {"status": result["weekly"].get("status")})
         _release_memory("learning_maintenance_after_weekly_report")
-    elif local.weekday() in {4,5,6}:
+    elif legacy_reports and local.weekday() in {4,5,6}:
         existing = next((row for row in load_weekly_reports() if str(row.get("week_key") or "") == local.strftime("%G-W%V")), None)
         if existing:
             notification = existing.get('notification') or {}

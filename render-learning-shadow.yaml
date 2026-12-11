@@ -1,0 +1,64 @@
+services:
+  - type: cron
+    name: aksje-app-learning
+    autoDeployTrigger: "off"
+    runtime: python
+    plan: standard
+    region: ohio
+    schedule: "7,37 * * * *"
+    buildCommand: python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.lock && python tools/verify_dependency_lock.py && python tools/check_runtime_dependencies.py
+    startCommand: python -m learning_worker_scheduler
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.13
+      - key: LEARNING_2_MODE
+        value: "shadow"
+      - key: RESTART_BUNDLE_COMPRESSION_ENABLED
+        value: "true"
+      - key: RESTART_JOURNAL_PAYLOAD_ARCHIVE_ENABLED
+        value: "true"
+      - key: APP_ENVIRONMENT
+        value: "production"
+      - key: STORAGE_MODE
+        value: "auto"
+      - key: ALLOW_LOCAL_STORAGE_FALLBACK
+        value: "false"
+      - key: RUNTIME_BACKGROUND_ENABLED
+        value: "false"
+      - key: DATABASE_URL
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: DATABASE_URL
+      - key: NOK_DEPLOYMENT_ID
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: NOK_DEPLOYMENT_ID
+      - key: NOK_APPROVAL_CERTIFICATE
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: NOK_APPROVAL_CERTIFICATE
+      - key: NOK_APPROVAL_CERT_SHA256
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: NOK_APPROVAL_CERT_SHA256
+      - key: PUSHOVER_APP_TOKEN
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: PUSHOVER_APP_TOKEN
+      - key: PUSHOVER_USER_KEY
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: PUSHOVER_USER_KEY
+      - key: REPORT_PUBLIC_BASE_URL
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: REPORT_PUBLIC_BASE_URL
+      - key: LEARNING_2_PREFLIGHT_ONLY
+        sync: false

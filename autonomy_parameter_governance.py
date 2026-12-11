@@ -96,7 +96,8 @@ def queue_proposal(parameter, before, after, reason, evidence):
         if float(doc.get(parameter, before)) != float(before):
             return
         for item in meta['proposals']:
-            if item['parameter'] == parameter and item['status'] in {'PENDING', 'DEFERRED'}:
+            if (item['parameter'] == parameter and item['status'] in {'PENDING', 'DEFERRED'}
+                    and item.get('source') != 'LEARNING_2_EVIDENCE'):
                 if item['before'] == before:
                     if item['status'] == 'DEFERRED' and now() >= datetime.fromisoformat(item['deferred_until']):
                         item['status'] = 'PENDING'
@@ -157,7 +158,7 @@ def decide(proposal_id, decision, *, actor, confirmed=False):
     selected = {}
     def change(doc, meta):
         item = next((p for p in meta['proposals'] if p['proposal_id'] == proposal_id), None)
-        if not item or item['status'] not in {'PENDING', 'DEFERRED'}:
+        if not item or item.get('source') == 'LEARNING_2_EVIDENCE' or item['status'] not in {'PENDING', 'DEFERRED'}:
             raise ValueError('Forslaget finnes ikke eller er allerede behandlet')
         if decision == 'APPROVE':
             if doc.get(item['parameter']) != item['before']:
@@ -237,7 +238,7 @@ def render_decisions(st, namespace='autonomy_params'):
         getattr(st, feedback[0])(feedback[1])
     doc = snapshot()
     meta = _metadata(doc)
-    pending = [p for p in meta['proposals'] if p['status'] in {'PENDING', 'DEFERRED'}]
+    pending = [p for p in meta['proposals'] if p['status'] in {'PENDING', 'DEFERRED'} and p.get('source') != 'LEARNING_2_EVIDENCE']
     from controlled_parameter_learning import _read, APPROVALS_PATH
     champion_approvals = [p for p in _read(APPROVALS_PATH, []) if p.get('status') == 'PENDING']
     if not pending and not champion_approvals:
@@ -294,3 +295,84 @@ def render_history(st):
     with st.expander('Forslagshistorikk'):
         for p in reversed(meta['proposals'][-30:]):
             st.write(f"{p['created_at']} · {LABELS.get(p['parameter'], p['parameter'])}: {p['before']} → {p['after']} · {STATUSES[p['status']]} · {p.get('resolved_by', '–')}")
+
+
+def decide_learning_evidence(parameter, evidence_key, decision, *, actor, confirmed=False):
+    """Resolve a qualified Learning 2.0 result through the existing change journal."""
+    from learning_evidence import at
+    from learning_experiments import checksum
+    from learning_parameter_registry import PARAMETERS
+    from learning_source_intake import active_campaign
+    from learning_source_replay import journal_shadow_matches
+    from learning_weekly_runtime import INPUTS, STATE, dataset_key, production_profile, shadow_mode, worker_lock
+
+    if not actor or decision not in {'APPROVE', 'REJECT', 'DEFER'}:
+        raise PermissionError('Krever brukeridentitet og gyldig beslutning')
+    if decision == 'APPROVE' and shadow_mode():
+        raise PermissionError('Shadow Mode sperrer aktivering av Learning 2.0-parametere')
+    if decision == 'APPROVE' and not confirmed:
+        raise PermissionError('Bekreft den konkrete endringen før lagring')
+    service = _storage()
+    if (service.read_json('controlled_learning/state.json', {}) or {}).get('emergency_stop'):
+        raise PermissionError('Læring er pauset av nødstopp')
+    current, strategy_id = production_profile(service)
+    latest = (service.read_json(STATE, {}) or {}).get('latest') or {}
+    item = latest.get('rows', {}).get(parameter) or {}
+    if (parameter not in PARAMETERS or item.get('evidence_key') != evidence_key
+            or item.get('status') != 'KLAR FOR BRUKERVURDERING'
+            or item.get('strategy_id') != strategy_id
+            or item.get('config_sha256') != checksum(current)
+            or now() - at(item['tested_at']) > timedelta(days=14)
+            or now().date() - datetime.fromisoformat(item['shadow']['end']).date() > timedelta(days=30)):
+        raise ValueError('Testen er utdatert eller mangler kvalifisert evidens')
+    active_key = (service.read_json(INPUTS, {}) or {}).get(parameter)
+    receipt = service.read_json(active_key) if active_key and active_key == evidence_key else None
+    history_key = (receipt or {}).get('history_key')
+    history = service.read_json(history_key) if history_key else None
+    if (not receipt or dataset_key(receipt) != evidence_key or not history or dataset_key(history) != history_key
+            or not journal_shadow_matches(receipt, history, active_campaign(service))):
+        raise ValueError('Kildereferansen er endret, mangler eller kan ikke verifiseres')
+    before, after = item['before'], item['after']
+    if current.get(parameter) != before or after not in PARAMETERS[parameter].candidates(before):
+        raise ValueError('Produksjonsverdi eller sikkerhetsområde er endret')
+    proposal_id = 'L2-' + checksum([parameter, item['historical_sha256'], item['shadow_sha256'], strategy_id])[:24]
+    answer = {}
+
+    def change(doc, meta):
+        if parameter in meta['blocked_parameters']:
+            raise ValueError('Parameter er sperret i eksisterende styring')
+        prior = next((p for p in meta['proposals'] if p['proposal_id'] == proposal_id), None)
+        if prior and prior['status'] != 'DEFERRED':
+            raise ValueError('Forslaget er allerede behandlet')
+        if any(doc.get(key) != value for key, value in current.items()):
+            raise ValueError('Den godkjente konfigurasjonen er endret siden testen')
+        proposal = prior if prior else {'proposal_id': proposal_id, 'source': 'LEARNING_2_EVIDENCE',
+                                        'parameter': parameter, 'before': before, 'after': after,
+                                        'created_at': now().isoformat(), 'reason': item['reason'],
+                                        'evidence': {'key': evidence_key, 'shadow_sha256': item['shadow_sha256']}}
+        if prior is None:
+            meta['proposals'].append(proposal)
+        if decision == 'APPROVE':
+            _record(doc, meta, {parameter: after}, actor, 'LEARNING_2_APPROVAL', proposal_id)
+            proposal['status'] = 'APPLIED'
+        elif decision == 'DEFER':
+            proposal.update(status='DEFERRED', deferred_until=(now() + timedelta(days=COOLDOWN_DAYS)).isoformat())
+        else:
+            proposal['status'] = 'REJECTED'
+        proposal.update(resolved_by=actor, resolved_at=now().isoformat())
+        answer.update(proposal)
+
+    def transform(raw):
+        if not isinstance(raw, dict):
+            raise ValueError('Eksplisitt produksjonskonfigurasjon kreves før parameterbehandling')
+        doc = deepcopy(raw)
+        change(doc, _metadata(doc))
+        return doc
+
+    with worker_lock(service) as acquired:
+        if not acquired:
+            raise RuntimeError('En læringskjøring pågår. Prøv beslutningen etter kjøringen.')
+        if (service.read_json(INPUTS, {}) or {}).get(parameter) != evidence_key:
+            raise ValueError('Kildereferansen er endret siden siden ble åpnet')
+        service.mutate_json(KEY, transform)
+    return answer

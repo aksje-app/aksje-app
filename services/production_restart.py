@@ -86,6 +86,8 @@ def request(period,family,*,actor,approval_ref,at,restore_review,settings,cost_p
     from services import simulation_restart as restart
     storage=storage or get_storage_service();bundle=storage.read_json(restart._key(period))
     restart.verify_bundle(bundle);doc=bundle['accounts'][family]
+    if bundle.get('research_only'):
+        raise ValueError('Research openings cannot request production activation')
     if not actor or not approval_ref:raise ValueError('Named operator and approval reference required')
     from services.production_routing import strategy_settings
     if digest(settings)!=digest(strategy_settings(family,storage=storage,require_stored=True)):raise ValueError('Use the existing configured strategy settings unchanged')
@@ -177,6 +179,8 @@ def activate(grant,*,confirmation,archive_root,certificate,private_key,restore_d
     if prior is not None and prior!=pointer:raise ValueError('Account already bound to another period; no implicit switch')
     def mutation(bundle):
         restart.verify_bundle(bundle)
+        if bundle.get('research_only'):
+            raise ValueError('Research openings cannot be activated in production')
         if family in bundle.get('production_controls',{}):
             if bundle['production_controls'][family]['grant']!=grant:raise ValueError('Different activation already exists')
             _check_record(bundle,family);return bundle
@@ -214,18 +218,60 @@ def has_selection(family, *, storage=None):
     return storage.read_json(route_key(family), None) is not None
 
 
-def selected(family,*,storage=None,require_running=True):
-    from services import simulation_restart as restart
-    storage=storage or get_storage_service()
+def _selected_pointer(family, storage):
     if os.getenv('APP_ENVIRONMENT','production')=='production' and os.getenv('NOK_DEPLOYMENT_ID'):
         require_backend(storage)
     pointer=storage.read_json(route_key(family),None)
-    if pointer is None:return None
-    if pointer['family']!=family or pointer['deployment_id']!=installation():raise ValueError('Selected account belongs to another installation')
-    bundle=storage.read_json(restart._key(pointer['period_id']),None);restart.verify_bundle(bundle)
+    if pointer is not None and (pointer['family']!=family or pointer['deployment_id']!=installation()):
+        raise ValueError('Selected account belongs to another installation')
+    return pointer
+
+
+def _verified_selection(family, pointer, bundle, require_running, *, families=None, visit_event=None):
+    from services import simulation_restart as restart
+    if families is None:
+        restart.verify_bundle(bundle)
+    else:
+        restart.verify_bundle(bundle, families=families, visit_event=visit_event)
     p=_check_record(bundle,family,running=require_running)
-    if pointer['grant_sha256']!=digest(bundle['production_controls'][family]['grant']):raise ValueError('Route authorization mismatch')
+    if pointer['grant_sha256']!=digest(bundle['production_controls'][family]['grant']):
+        raise ValueError('Route authorization mismatch')
     return dict(pointer=pointer,bundle=bundle,approval=p)
+
+
+def selected(family,*,storage=None,require_running=True):
+    from services import simulation_restart as restart
+    storage=storage or get_storage_service()
+    pointer=_selected_pointer(family,storage)
+    if pointer is None:return None
+    bundle=storage.read_json(restart._key(pointer['period_id']),None)
+    return _verified_selection(family,pointer,bundle,require_running)
+
+
+@contextmanager
+def selected_snapshot(family, *, storage, require_running=False, event_day=None):
+    """Verify only the selected research account on one read-only snapshot."""
+    from services import simulation_restart as restart
+    pointer = _selected_pointer(family, storage)
+    if pointer is None:
+        yield None
+        return
+    _certificate()
+    matched = []
+
+    def visit_event(event):
+        if event['kind'] in {'STRATEGY_RUN', 'FILL', 'ECONOMIC_EVENT'} and stamp(event['payload']['at']).date() == event_day:
+            matched.append(event)
+
+    with storage.restart_bundle_snapshot(restart._key(pointer['period_id'])) as bundle:
+        chosen = _verified_selection(family, pointer, bundle, require_running, families=(family,),
+                                     visit_event=visit_event if event_day is not None else None)
+        if event_day is not None:
+            chosen['events_on_day'] = matched
+        chosen['bundle'] = {**bundle, 'accounts': {family: bundle['accounts'][family]}}
+        if _selected_pointer(family, storage) != pointer:
+            raise ValueError('Selected route changed during journal verification')
+        yield chosen
 
 
 def stop(period,family,*,actor,reason,confirmation,resume=False,storage=None):

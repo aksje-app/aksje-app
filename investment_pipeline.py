@@ -1195,16 +1195,12 @@ def run_pipeline(rows: Sequence[Mapping[str, Any]], config: PipelineConfig | Non
         progress_callback({"phase": "PORTFOLIO_PROPOSAL", "completed": 1, "total": 1, "message": "Bygger teoretisk porteføljeforslag"})
     from advanced_investment_intelligence import build_portfolio_proposal
     payload["portfolio_proposal"] = build_portfolio_proposal(payload["candidates"])
+    # The run already preserves the decisions and compact screening evidence.
+    # The unqualified full intraday universe is not copied into another archive.
+    payload["experiment_archive"] = {"status": "REFERENCED_PRODUCTION_RUN",
+                                     "key": _RUN_KEY_PREFIX + f"{run_id}.json",
+                                     "complete_universe": False}
     _publish_run(run_id, payload)
-    try:
-        from learning_runtime import archive
-        payload["experiment_archive"] = archive({"engine": "AUTONOMY_UNIVERSE", "run_id": run_id,
-            "config": asdict(cfg), "universe": sanitized_rows, "selection_trace": selection_trace,
-            "candidates": payload["candidates"], "proposals": payload["proposals"],
-            "scope": "WHOLE_CONFIGURED_INPUT_UNIVERSE_NOT_ALL_DEEP_ANALYSED",
-            "complete_universe": True})
-    except Exception as exc:
-        payload["experiment_archive"] = {"status": "CAPTURE_FAILED", "error": str(exc)[:300]}
     return payload
 
 def add_to_review_queue(candidate: Mapping[str, Any], note: str = "") -> dict[str, Any]:

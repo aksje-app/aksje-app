@@ -950,8 +950,6 @@ def build_super_portfolio_market_pipeline(
     ).hexdigest()
     if capture_experiments:
         try:
-            from learning_experiments import record_frame
-            capture = record_frame(payload, config=asdict(config), preselection=experiment_preselection, deep_candidates=experiment_deep_candidates)
             from learning_runtime import archive
             from market_universe import MARKET_ACTIVATION_LEVELS
             historical_pipeline = deepcopy(payload)
@@ -962,7 +960,7 @@ def build_super_portfolio_market_pipeline(
                 "deep_candidates": experiment_deep_candidates,
                 "scope": "WHOLE_CONFIGURED_INPUT_UNIVERSE_NOT_ALL_DEEP_ANALYSED",
                 "complete_universe": True})
-            emit("EXPERIMENT_CAPTURE", 100, capture=capture, archive=archive_result)
+            emit("EXPERIMENT_CAPTURE", 100, archive=archive_result)
         except Exception as exc:
             emit("EXPERIMENT_CAPTURE_FAILED", 100, message=str(exc)[:200])
     write_json(MARKET_PIPELINE_KEY, MARKET_PIPELINE_PATH, payload)

@@ -132,7 +132,7 @@ def test_report_persistence_reports_run_written_before_a_legacy_latest_failure(s
 def test_pipeline_run_shares_latest_and_proposals_and_keeps_ui_enrichment(storage, monkeypatch):
     import learning_runtime
 
-    monkeypatch.setattr(learning_runtime, "archive", lambda payload: {"status": "RECORDED"})
+    monkeypatch.setattr(learning_runtime, "archive", lambda payload: pytest.fail("Redundant learning archive write"))
     payload = pipeline.run_pipeline([])
     target = f"investment_pipeline/runs/{payload['run_id']}.json"
     proposals = f"investment_pipeline/proposals/{payload['run_id']}_proposals.json"
@@ -146,7 +146,8 @@ def test_pipeline_run_shares_latest_and_proposals_and_keeps_ui_enrichment(storag
     pipeline._write_json(pipeline.LATEST_RUN_PATH, {**payload, "candidate_source": "Scanner"})
     latest = pipeline._read_json(pipeline.LATEST_RUN_PATH, {})
     assert latest["candidate_source"] == "Scanner"
-    assert latest["experiment_archive"] == {"status": "RECORDED"}
+    assert latest["experiment_archive"] == {"status": "REFERENCED_PRODUCTION_RUN",
+                                          "key": target, "complete_universe": False}
     assert "candidate_source" not in storage.read_json(target)
     assert storage.read_json(proposals) == []
 

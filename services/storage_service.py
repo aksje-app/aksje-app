@@ -173,6 +173,7 @@ class StorageService:
         *,
         mode: str | None = None,
         allow_local_fallback: bool | None = None,
+        initialize_schema: bool = True,
     ):
         self.base_dir = Path(base_dir) if base_dir is not None else get_runtime_paths().services
         self.base_dir.mkdir(parents=True, exist_ok=True)
@@ -184,7 +185,7 @@ class StorageService:
             _env_bool("ALLOW_LOCAL_STORAGE_FALLBACK", default_fallback)
             if allow_local_fallback is None else bool(allow_local_fallback)
         )
-        self._db_initialized = False
+        self._db_initialized = not initialize_schema
 
     def using_postgres(self) -> bool:
         return self.mode != "local" and bool(self.database_url) and psycopg2 is not None

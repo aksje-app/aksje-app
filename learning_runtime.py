@@ -33,16 +33,20 @@ def storage():
     return get_storage_service()
 
 
-def validate(frame):
+def validate(frame, *, strict=False):
     if checksum({k:v for k,v in frame.items() if k != 'sha256'}) != frame.get('sha256'):
         raise ValueError('Frame checksum mismatch')
     at = datetime.fromisoformat(frame['at'].replace('Z', '+00:00'))
     if at.tzinfo is None or not frame.get('config'):
         raise ValueError('Missing frozen clock/configuration')
+    time_fields = {'price_timestamp', 'data_timestamp', 'published_at', 'observed_at'}
+    if strict:
+        time_fields.update(('market_data_at', 'decision_input_at'))
+
     def walk(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key in {'price_timestamp', 'data_timestamp', 'published_at', 'observed_at'} and child:
+                if key in time_fields and child:
                     stamp = datetime.fromisoformat(str(child).replace('Z', '+00:00'))
                     if stamp.tzinfo is None or stamp > at:
                         raise ValueError('Future or undated evidence')
@@ -63,12 +67,17 @@ def archive(frame):
     frame.setdefault('schema', 1)
     frame.setdefault('at', datetime.now(timezone.utc).isoformat())
     frame['sha256'] = checksum({k:v for k,v in frame.items() if k != 'sha256'})
-    validate(frame)
+    capture_at = validate(frame)
     raw = json.dumps(frame, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str).encode()
     if len(raw) > MAX_FRAME_BYTES:
         raise ValueError('Historical frame exceeds 8 MiB budget')
     packed = {'sha256': frame['sha256'], 'gzip_base64': base64.b64encode(gzip.compress(raw, mtime=0)).decode()}
     size = len(json.dumps(packed).encode())
+    # Execution timing and sourced quote timestamps remain in the evidence.
+    # Ignore only the capture envelope when testing for identical inputs.
+    session_day = capture_at.date().isoformat()
+    content = checksum({'session_day': session_day,
+                        'body': {k: v for k, v in frame.items() if k not in {'sha256', 'at', 'run_id'}}})
     identity = checksum([frame['engine'], frame['run_id']])
     key = PREFIX + identity + '.json'
     def reserve(current):
@@ -78,11 +87,18 @@ def archive(frame):
             if existing['sha256'] != frame['sha256']:
                 raise ValueError('Historical run identity conflict')
             return current
+        previous = next((row for row in reversed(current['records'])
+                         if row['engine'] == frame['engine'] and row['status'] == 'READY'), None)
+        if previous and previous.get('content_sha256') == content:
+            current['deduplicated_frames'] = current.get('deduplicated_frames', 0) + 1
+            current['avoided_payload_bytes'] = current.get('avoided_payload_bytes', 0) + size
+            current['last_duplicate_key'] = key
+            return current
         if current['bytes'] + size > MAX_ARCHIVE_BYTES or len(current['records']) >= MAX_RECORDS:
             current.update(status='STORAGE_BUDGET_REACHED', gaps=current.get('gaps', 0) + 1)
             return current
         current['records'].append({'key': key, 'sha256': frame['sha256'], 'bytes': size,
-            'engine': frame['engine'], 'at': frame['at'], 'status': 'PENDING',
+            'engine': frame['engine'], 'at': frame['at'], 'status': 'PENDING', 'content_sha256': content,
             'complete_universe': bool(frame.get('complete_universe')),
             'legacy_import': bool(frame.get('source_manifest'))})
         current['bytes'] += size
@@ -92,6 +108,8 @@ def archive(frame):
     service = storage()
     index = service.mutate_json(INDEX, reserve)
     if not any(r['key'] == key for r in index['records']):
+        if index.get('last_duplicate_key') == key:
+            return {'status': 'DUPLICATE_CONTENT', 'production_changed': False}
         return {'status': 'STORAGE_BUDGET_REACHED', 'production_changed': False}
     stored = service.write_json_immutable(key, packed)
     if stored != packed:
@@ -135,7 +153,9 @@ def coverage():
     if status == 'STORAGE_BUDGET_REACHED' and index.get('bytes',0)<MAX_ARCHIVE_BYTES and len(index.get('records',[]))<MAX_RECORDS:
         status = 'CAPACITY_RESTORED_AWAITING_NEW_FRAME'
     return {'archive_bytes': index.get('bytes', 0), 'budget_bytes': MAX_ARCHIVE_BYTES,
-        'reported_gaps': index.get('gaps', 0), 'status': status,
+         'reported_gaps': index.get('gaps', 0), 'status': status,
+        'deduplicated_frames': index.get('deduplicated_frames', 0),
+        'avoided_payload_bytes': index.get('avoided_payload_bytes', 0),
         'engines': {engine: {'frames': len(rows), 'first_at': min((r['at'] for r in rows), default=None),
             'last_at': max((r['at'] for r in rows), default=None),
             'whole_universe_frames': sum(r['complete_universe'] for r in rows),

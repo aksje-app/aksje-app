@@ -145,12 +145,23 @@ def report(period_id, *, storage=None, at=None, verified_bundle=None, families=N
         accounts={family:accounting._report_verified(family,bundle['accounts'][family],at=at) for family in families})
 
 
-def verify_bundle(bundle):
+def verify_bundle(bundle, *, families=None, visit_event=None):
+    """Verify a complete bundle or the named accounts in a read-only projection."""
+    read_projection = families is not None
+    families = tuple(CAPITALS) if families is None else tuple(families)
+    if not families or not set(families).issubset(CAPITALS):
+        raise ValueError('Known restart accounts required for verification')
+    if visit_event is not None and (not read_projection or len(families) != 1):
+        raise ValueError('Journal projection requires exactly one selected account')
     immutable={k:v for k,v in bundle.items() if k not in {'accounts','preparation_sha256','production_controls'}}
     if digest(immutable)!=bundle.get('preparation_sha256') or set(bundle['accounts'])!=set(CAPITALS):
         raise ValueError('Restart preparation integrity failure')
-    for family,doc in bundle['accounts'].items():
-        accounting.verify(doc)
+    for family in families:
+        doc = bundle['accounts'][family]
+        if read_projection:
+            accounting.verify(doc, bounded_archive=True, visit_event=visit_event)
+        else:
+            accounting.verify(doc)
         opening=doc['account']['opening_document']
         if (doc['family']!=family or doc['opening_sha256']!=bundle['opening_sha256s'][family]
                 or opening['positions']!={} or opening['cash_nok']!=bundle['capitals_nok'][family]

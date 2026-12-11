@@ -175,23 +175,9 @@ def run_post_scan_chain(
     else:
         stage("AUTONOMOUS_PORTFOLIO", "DISABLED")
 
-    if run_learning:
-        try:
-            if progress_callback is not None:
-                progress_callback({
-                    "phase": "AUTONOMOUS", "substage": "CONTROLLED_LEARNING",
-                    "completed": 0, "total": 1,
-                    "message": "Kjører kontrollert læring på lagrede resultater",
-                })
-            from controlled_parameter_learning import run_automatic_learning_if_due
-            learning = run_automatic_learning_if_due(trigger=f"ORCHESTRATOR:{trigger}", force=True)
-            learning["source_result_id"] = (market_run.get("canonical_result") or {}).get("result_id")
-            stage("CONTROLLED_LEARNING", "OK" if learning.get("ran") else "SKIPPED", learning)
-        except Exception as exc:
-            result["errors"].append(f"Controlled Learning: {exc}")
-            stage("CONTROLLED_LEARNING", "ERROR", {"error": str(exc)})
-    else:
-        stage("CONTROLLED_LEARNING", "DISABLED")
+    stage("CONTROLLED_LEARNING", "SKIPPED" if run_learning else "DISABLED",
+          {"reason": "INDEPENDENT_WORKER",
+           "source_result_id": (market_run.get("canonical_result") or {}).get("result_id")})
 
     result["completed_at"] = _now()
     result["status"] = "OK" if not result["errors"] else "COMPLETED_WITH_ERRORS"

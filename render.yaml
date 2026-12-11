@@ -162,3 +162,5 @@ services:
         value: "1700"
       - key: SCANNER_MIN_TICKERS_PER_CYCLE
         value: "1"
+
+  # The independently managed Learning 2.0 cron is defined in render-learning-shadow.yaml.

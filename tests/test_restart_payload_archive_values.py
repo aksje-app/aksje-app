@@ -205,3 +205,14 @@ def test_whole_root_repr_uses_bounded_descriptor_without_loading_payloads():
     assert 'LazyPayload(reference=' in rendered
     assert 'one' in rendered
     assert len(repr(payload)) < 600
+
+
+def test_bounded_archived_digest_preserves_exact_journal_encoding():
+    from services.economic_opening import digest
+    from services.portfolio_accounting import _bounded_archived_digest
+
+    original = {'ticker': 'ØRN', 'decision': [True, None, -0.0, 1e-7, {'tag': 'år'}]}
+    payload = LazyPayload({'key': 'archive'}, PayloadCache(lambda _: original))
+    event = {'kind': 'MARK', 'sequence': 3, 'previous_hash': 'a' * 64, 'payload': payload}
+    assert _bounded_archived_digest(event) == digest(event) == digest({**event, 'payload': original})
+    assert _bounded_archived_digest(payload) == digest(original)

@@ -44,17 +44,20 @@ def _append(doc, kind, payload):
     events.append(event)
 
 
-def verify(doc):
+def _bounded_archived_digest(value):
+    # The caller bounds the enclosing archived payload first. Use the same
+    # canonical settings as digest with the native encoder for that record.
+    from hashlib import sha256
+    import json
+    raw = json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+    return sha256(raw.encode()).hexdigest()
+
+
+def verify(doc, *, bounded_archive=False, visit_event=None):
     if not doc:
         return
     if not doc.get('events') or doc['events'][0].get('kind') != 'PREPARED':
         raise ValueError('Documented preparation event required')
-    previous = None
-    for i, event in enumerate(doc['events'], 1):
-        body = {k:v for k,v in event.items() if k != 'hash'}
-        if event['sequence'] != i or event['previous_hash'] != previous or digest(body) != event['hash']:
-            raise ValueError('Economic journal integrity failure')
-        previous = event['hash']
     baseline = opening_account(doc['account']['opening_document'])
     if baseline['opening_balance'] != doc['account']['opening_balance']:
         raise ValueError('Opening balance does not match source document')
@@ -65,8 +68,18 @@ def verify(doc):
     account = baseline
     approval = None
     strategy_runs = set()
-    for event in doc['events']:
+    from services.restart_payload_archive_values import LazyPayload
+    previous = None
+    for i, event in enumerate(doc['events'], 1):
         payload = event['payload']
+        fingerprint = digest
+        if (bounded_archive and isinstance(payload, LazyPayload)
+                and payload.reference['uncompressed_bytes'] <= 8 * 1024**2):
+            fingerprint = _bounded_archived_digest
+        body = {key: value for key, value in event.items() if key != 'hash'}
+        if event['sequence'] != i or event['previous_hash'] != previous or fingerprint(body) != event['hash']:
+            raise ValueError('Economic journal integrity failure')
+        previous = event['hash']
         if event['kind'] == 'PREPARED':
             if event['sequence'] != 1 or payload['opening_sha256'] != doc['opening_sha256']:
                 raise ValueError('Invalid opening event')
@@ -85,7 +98,7 @@ def verify(doc):
         elif event['kind'] == 'STRATEGY_RUN':
             if (approval is None or payload['family'] != doc['family']
                     or not payload.get('run_id') or payload['run_id'] in strategy_runs
-                    or digest(payload['request'])!=payload.get('request_sha256')
+                    or fingerprint(payload['request'])!=payload.get('request_sha256')
                     or payload['request']['period']!=payload['period_id']
                     or payload['request']['family']!=doc['family']
                     or payload['request']['run_id']!=payload['run_id']
@@ -100,6 +113,8 @@ def verify(doc):
             account = _marks(account, **payload)
         else:
             raise ValueError('Unknown journal event')
+        if visit_event is not None:
+            visit_event(event)
     if account != doc['account'] or reconcile(account):
         raise ValueError('Account and transaction journal disagree')
     if doc['status'] != ('ACTIVE' if approval else 'DRAFT') or doc.get('approval') != approval:

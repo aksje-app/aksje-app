@@ -515,7 +515,9 @@ def test_real_upstream_contribution_and_learning_continue_with_new_book(ready,mo
     assert result['learning_portfolio']['closed_positions'][0]['pnl']==-500
     assert read(ap.LEARNING_OBSERVATIONS_PATH)[-1]['observation_id']=='OLD'
     assert result['learning_observations']['total']>=2
-    assert synced==['autonomy_learning'] and captures
+    assert synced==['autonomy_learning'] and not captures
+    assert result['experiment_source']==companion.preparation_key(chosen,'upstream')
+    assert r['pg'].read_json(result['experiment_source'])==prepared
     assert doc(r,'autonomy')==before
     assert companion.complete(chosen,'upstream',prepared,routing.view('autonomy'),[],[],storage=r['pg'])==result
     assert synced==['autonomy_learning'] # no duplicate learning bridge
@@ -835,3 +837,45 @@ def test_related_views_do_not_cross_selected_periods(ready):
     with scope():
         assert routing.view('super_portfolio',storage=pg)['status']=='ACTIVE'
         assert cached_account_view('paper',storage=pg) is None
+
+
+def test_learning_snapshot_verifies_signed_bundle_without_writes(ready, monkeypatch):
+    r = ready
+    activate(r, 'autonomy')
+    period = r['bundle']['period_id']
+    timestamp = trading_week_start(datetime.fromisoformat(r['bundle']['start_at'])).isoformat()
+    direct(r, 'autonomy', 'day-collection', timestamp, [candidate(timestamp)])
+    keys = [restart._key(period), control.route_key('autonomy')]
+    before = r['pg'].json_row_versions(keys)
+    with control.selected_snapshot('autonomy', storage=r['pg'],
+                                   event_day=datetime.fromisoformat(timestamp).date()) as selected:
+        assert selected['bundle']['period_id'] == period
+        assert selected['approval']['family'] == 'autonomy'
+        assert set(selected['bundle']['accounts']) == {'autonomy'}
+        assert [entry['payload']['run_id'] for entry in selected['events_on_day']
+                if entry['kind'] == 'STRATEGY_RUN'] == ['day-collection']
+    assert r['pg'].json_row_versions(keys) == before
+    monkeypatch.setenv('NOK_APPROVAL_CERTIFICATE', str(r['root'] / 'missing-certificate.pem'))
+    with pytest.raises(FileNotFoundError):
+        with control.selected_snapshot('autonomy', storage=r['pg']):
+            pytest.fail('Missing certificate must prevent journal access')
+    assert r['pg'].json_row_versions(keys) == before
+
+
+
+def test_learning_snapshot_limits_verification_to_selected_account(ready):
+    r = ready
+    activate(r, 'autonomy')
+    key = restart._key(r['bundle']['period_id'])
+    bundle = r['pg'].read_json(key)
+    bundle['accounts']['paper']['events'][0]['hash'] = '0' * 64
+    r['pg'].write_json(key, bundle)
+    with pytest.raises(ValueError, match='integrity'):
+        control.selected('autonomy', storage=r['pg'])
+    with control.selected_snapshot('autonomy', storage=r['pg']) as selected:
+        assert set(selected['bundle']['accounts']) == {'autonomy'}
+    bundle['accounts']['autonomy']['events'][0]['hash'] = '0' * 64
+    r['pg'].write_json(key, bundle)
+    with pytest.raises(ValueError, match='integrity'):
+        with control.selected_snapshot('autonomy', storage=r['pg']):
+            pytest.fail('Invalid selected journal must be rejected')

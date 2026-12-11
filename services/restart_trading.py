@@ -16,6 +16,7 @@ from services.storage_service import get_storage_service
 
 _CURRENT = ContextVar('explicit_restart_trading_session', default=None)
 _PREVIEW = ContextVar('non_persistent_production_preview', default=False)
+_COMPACT_REPLAY = ContextVar('compact_learning_replay_receipts', default=False)
 
 
 def current(family=None):
@@ -254,6 +255,14 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
     key = restart._key(period_id)
     request = dict(period=period_id,family=family,run_id=run_id,at=at,evidence=evidence,
                    settings=settings,strategy_input=strategy_input,account_ref=account_ref,routing_input=routing_input)
+    compact_replay = _COMPACT_REPLAY.get()
+    if compact_replay:
+        if not _PREVIEW.get() or type(storage) is not Memory or family != 'autonomy':
+            raise ValueError('Compact replay receipts require private Autonomy memory')
+        # Full inputs are already retained in the qualified source. Prevent
+        # costly repeated hashing of candidate and quote copies during replay.
+        request = {**{field: request[field] for field in ('period', 'family', 'run_id', 'at')},
+                   'research_input_sha256': digest(request)}
     request_hash = digest(request)
     answer = {}
     def mutation(bundle):
@@ -280,7 +289,8 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
         session.nav()
         result=deepcopy(result)
         payload=dict(run_id=run_id,request_sha256=request_hash,request=deepcopy(request),at=at,period_id=period_id,family=family,
-                     state=deepcopy(session.state),decisions=session.decisions,result=result)
+                     state=deepcopy(session.state),decisions=session.decisions,
+                     result={'execution_integrity': result['execution_integrity']} if compact_replay else result)
         def journal(current_doc):
             ledger.verify(current_doc);updated=ledger._copy_document(current_doc,session.storage)
             ledger._append(updated,'STRATEGY_RUN',payload);ledger.verify(updated);return updated
@@ -424,3 +434,85 @@ def super_portfolio(*,period_id,run_id,at,evidence,config,pipeline,rebalance_pol
                     changes=result['changes'],entry_gate=result['entry_gate'],ranking=result['snapshot']['ranking'])
     return run(period_id=period_id,family='super_portfolio',run_id=run_id,at=at,evidence=evidence,settings=config,
                operation=operation,strategy_input=dict(pipeline=pipeline,rebalance_policy=rebalance_policy),account_ref=account_ref,storage=storage,routing_input=routing_input)
+
+
+def learning_replay_opening(bundle, first_decision):
+    """Re-anchor a verified cash-only draft for historical research in memory."""
+    restart.verify_bundle(bundle)
+    if bundle.get('production_controls') or any(doc['status'] != 'DRAFT' for doc in bundle['accounts'].values()):
+        raise ValueError('Learning replay requires an unused draft')
+    if stamp(bundle['start_at']) <= stamp(first_decision):
+        return bundle
+    builder = restart._Drafts()
+    accounts = {}
+    for family, doc in bundle['accounts'].items():
+        opening = {**doc['account']['opening_document'], 'at': first_decision,
+                   'source_ref': f'LEARNING_REPLAY_CASH_MODEL:{doc["opening_sha256"]}'}
+        accounts[family] = ledger.prepare(family, opening, prepared_by='LEARNING_REPLAY', storage=builder)
+    copy = {**bundle, 'start_at': first_decision, 'accounts': accounts,
+            'research_only': True, 'source_preparation_sha256': bundle['preparation_sha256'],
+            'opening_sha256s': {family: doc['opening_sha256'] for family, doc in accounts.items()}}
+    copy['preparation_sha256'] = digest({key: value for key, value in copy.items()
+                                         if key not in {'accounts', 'preparation_sha256', 'production_controls'}})
+    restart.verify_bundle(copy)
+    return copy
+
+
+def replay_autonomy_sessions(bundle, sessions, parameters):
+    """Run consecutive frozen sessions against a verified draft, entirely in memory."""
+    from services.production_restart import permission
+
+    restart.verify_bundle(bundle)
+    family = 'autonomy'
+    period_id = bundle['period_id']
+    opening = bundle['accounts'][family]
+    if opening['status'] != 'DRAFT' or opening['account']['positions'] or opening['account']['trades']:
+        raise ValueError('Learning replay requires a verified cash-only draft')
+    memory = Memory(bundle, restart._key(period_id))
+    scoped = restart.AccountStorage(period_id, memory)
+    scope = 'test' if os.getenv('APP_ENVIRONMENT') == 'test' else 'production'
+    approval = dict(approved_by='LEARNING_REPLAY', approval_ref='PRIVATE_MEMORY', family=family,
+                    opening_sha256=opening['opening_sha256'], start_at=bundle['start_at'],
+                    approved_at=bundle['start_at'], scope=scope)
+    with permission(period_id, family):
+        ledger.approve(family, approval, storage=scoped)
+    reference = account_reference(period_id, family, storage=memory)
+    previous_nav = opening['account']['initial_cash']
+    previous_fills = 0
+    result = []
+    token = _PREVIEW.set(True)
+    compact = _COMPACT_REPLAY.set(True)
+    try:
+        for session in sessions:
+            timestamp = session['decision_at']
+            outcome = autonomy(period_id=period_id, run_id=session['session'], at=timestamp,
+                               evidence=session['quotes'], parameters=parameters,
+                               candidates=session['candidates'], account_ref=reference, storage=memory)
+            if not outcome['execution_integrity']['ok']:
+                raise ValueError('Learning replay execution integrity failed')
+            account = memory.bundle['accounts'][family]['account']
+            from services.economic_accounting_audit import audit
+            checked = audit(account, at=stamp(timestamp))
+            nav = checked['verified_nav']
+            if nav is None or nav <= 0:
+                raise ValueError('Missing qualified net NOK NAV')
+            fills = account['trades'][previous_fills:]
+            for fill in fills:
+                participation = fill['quantity'] / session['liquidity_shares'][fill['ticker']]
+                if participation > .01:
+                    raise ValueError('Simulated fill exceeds 1% of documented volume')
+            costs = sum(fill['transaction_cost'] for fill in fills)
+            slippage = sum(abs(fill['price'] - fill['cost_calculation']['reference_price'])
+                           * fill['quantity'] * fill['fx_rate']
+                           for fill in fills if 'cost_calculation' in fill)
+            result.append({'return': nav / previous_nav - 1,
+                           'capital_utilization': (nav - account['cash']) / nav,
+                           'cost_nok': costs + slippage,
+                           'trades': len(fills),
+                           'closed_pnl_nok': [fill['pnl'] for fill in fills if fill['action'] == 'SELL' and fill['ticker'] not in account['positions']]})
+            previous_fills += len(fills)
+            previous_nav = nav
+    finally:
+        _COMPACT_REPLAY.reset(compact)
+        _PREVIEW.reset(token)
+    return result
