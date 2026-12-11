@@ -3,6 +3,7 @@ import argparse
 import gzip
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -64,6 +65,7 @@ def verify_archive(path):
     for row in batch['rows']:
         payload = row['payload'].encode('utf-8')
         if (row['name'] in names or not re.search(KEY_FILTER, row['name'])
+                or any(part in {'', '.', '..'} for part in row['name'].split('/'))
                 or len(payload) != row['logical_bytes'] or sha256(payload).hexdigest() != row['sha256']):
             raise ValueError('Archive checksum or key mismatch')
         names.add(row['name'])
@@ -74,7 +76,8 @@ def verify_archive(path):
 def export_archive(path, records):
     bundle = {'policy': POLICY, 'rows': records}
     raw = json.dumps(bundle, ensure_ascii=False, separators=(',', ':')).encode()
-    with path.open('xb') as file:
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, 'wb') as file:
         with gzip.GzipFile(fileobj=file, filename='', mode='wb', mtime=0) as zipped:
             zipped.write(raw)
     if verify_archive(path) != bundle:
@@ -87,10 +90,7 @@ def restore_files(path, destination):
     batch = verify_archive(path)
     destination.mkdir(mode=0o700)
     for row in batch['rows']:
-        parts = row['name'].split('/')
-        if any(part in {'', '.', '..'} for part in parts):
-            raise ValueError('Unsafe restore path')
-        target = destination.joinpath(*parts)
+        target = destination.joinpath(*row['name'].split('/'))
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open('xb') as file:
             file.write(row['payload'].encode('utf-8'))

@@ -42,7 +42,7 @@ def validate(frame):
     def walk(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key in {'price_timestamp', 'data_timestamp', 'published_at', 'observed_at'} and child:
+                if key in {'price_timestamp', 'data_timestamp', 'published_at', 'observed_at', 'market_data_at', 'decision_input_at'} and child:
                     stamp = datetime.fromisoformat(str(child).replace('Z', '+00:00'))
                     if stamp.tzinfo is None or stamp > at:
                         raise ValueError('Future or undated evidence')

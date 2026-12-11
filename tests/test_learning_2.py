@@ -239,3 +239,71 @@ def test_supervisor_terminates_timed_out_worker_without_erasing_checkpoint(tmp_p
     monkeypatch.setattr(supervisor.subprocess, 'Popen', lambda *a, **kw: TimeoutOnce())
     assert supervisor.run()['status'] == 'TIMEOUT_CHECKPOINT_RETAINED'
     assert service.read_json(STATE)['job']['rows'] == {'current': 'saved'}
+
+
+def test_report_delay_and_realized_effect_use_authoritative_net_read_model(tmp_path, monkeypatch):
+    from learning_operational_metrics import required_delivery, realized_change
+    from services import restart_ui_snapshot
+    service = StorageService(tmp_path, mode='local', database_url='')
+    planned = NOW - timedelta(hours=6)
+    rows = [{'job_id': 'MI-REQUIRED-EVENING', 'planned_at': planned.isoformat(),
+             'completed_at': (planned + timedelta(minutes=minutes)).isoformat(), 'pushover_sent': True}
+            for minutes in (239, 192)]
+    service.write_json('market_intelligence/job_history.json', rows)
+    assert required_delivery(service, NOW) == {'window_days': 7, 'delivered_count': 1,
+                                               'median_minutes': 192.0, 'maximum_minutes': 192.0}
+    changed = NOW - timedelta(days=29)
+    source = {'sha256': 'verified', 'verified_at': NOW.isoformat(), 'data': {'nav_history': [
+        {'at': (changed + timedelta(days=i)).isoformat(), 'net_return_pct': i * .1, 'nav_nok': 500000 + i}
+        for i in range(-30, 30) if (changed + timedelta(days=i)).weekday() < 5]}}
+    monkeypatch.setattr(restart_ui_snapshot, 'read', lambda *args, **kwargs: source)
+    effect = realized_change(service, [{'source': 'LEARNING_2_APPROVAL', 'status': 'APPLIED',
+                                        'timestamp': changed.isoformat(), 'change_id': 'PC-test'}], NOW)
+    assert effect['status'] == 'OBSERVERT NETTO NOK'
+    assert effect['before_observations'] == effect['after_observations'] == 20
+    assert effect['nav_source_sha256'] == 'verified'
+
+
+def test_source_packet_rejects_lookahead_and_missing_cycles(monkeypatch):
+    from learning_replay_evidence import validate_sessions
+    import market_hours
+    import scanner_fresh_quote
+    monkeypatch.setattr(market_hours, 'market_status', lambda *args, **kwargs: {'is_open': True})
+    monkeypatch.setattr(scanner_fresh_quote, 'validate_execution_quote', lambda *args, **kwargs: (True, ''))
+    base = rows(1)[0]
+    stamp = base['decision_at']
+    quote = {'price': 102, 'observed_at': stamp, 'source': 'documented tape', 'adjustment': 'raw',
+             'cost_policy': {'slippage': {'source_ref': 'verified cost schedule'}}}
+    cycle = {'decision_at': stamp, 'quotes': {'TEST': quote}, 'liquidity_shares': {'TEST': 26000},
+             'liquidity_observed_at': {'TEST': stamp}, 'venues': {'TEST': 'Norge'}, 'candidates': [
+                 {'ticker': 'TEST', 'decision_input_at': stamp, 'investment_score': 83,
+                  'risk_score': 40, 'data_quality_score': 95}]}
+    packet = {**base, 'coverage': 'COMPLETE_NO_CORPORATE_ACTIONS', 'corporate_actions': [],
+              'regime_observed_at': stamp, 'expected_cycle_times': [stamp], 'cycles': [cycle]}
+    validate_sessions([packet], now=NOW)
+    with pytest.raises(ValueError, match='mangler i perioden'):
+        validate_sessions([{**packet, 'expected_cycle_times': [stamp, base['closed_at']]}], now=NOW)
+    cycle['liquidity_observed_at']['TEST'] = base['closed_at']
+    with pytest.raises(ValueError, match='likviditet før beslutning'):
+        validate_sessions([packet], now=NOW)
+
+
+def test_weekly_cutover_reuses_a_delivered_legacy_report(tmp_path, monkeypatch):
+    import learning_observation_engine as legacy
+    import learning_weekly_runtime as runtime
+    import notifier
+    import public_report_store
+    from autonomous_portfolio import AutonomousParameters
+    from learning_weekly_report import deliver
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(runtime, 'production_profile', lambda _: (asdict(AutonomousParameters()), 'strategy'))
+    run(service, now=NOW)
+    week = scheduled_slot(NOW)[0]
+    monkeypatch.setattr(legacy, 'load_weekly_reports', lambda: [
+        {'week_key': week, 'notification': {'sent': True}, 'public_report_token': 'legacy-token',
+         'public_pdf_name': 'old.pdf'}])
+    monkeypatch.setattr(public_report_store, 'publish_durable_pdf', lambda *a, **k: pytest.fail('Duplicate PDF'))
+    monkeypatch.setattr(notifier, 'send_pushover_alert', lambda *a, **k: pytest.fail('Duplicate alert'))
+    record = deliver(service, now=NOW)
+    assert record['state'] == 'ALREADY_NOTIFIED'
+    assert record['public_report_token'] == 'legacy-token'

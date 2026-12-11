@@ -103,7 +103,9 @@ def render_learning_control_center(namespace='learning', *, service=None):
             st.write(f'{label} · {missing}.')
     with st.expander('Nytte, ressurs- og databasebruk'):
         st.json({key: value for key, value in {'resources': latest.get('resources'), 'database': state.get('database'),
-                                              'monthly': state.get('monthly')}.items() if value}, expanded=False)
+                                              'monthly': state.get('monthly'),
+                                              'report_delivery': latest.get('report_delivery'),
+                                              'realized': latest.get('realized')}.items() if value}, expanded=False)
         st.caption('Realisert effekt etter godkjent endring krever oppfølgingsmåling.')
     with st.expander('Eksisterende parameterstyring og tilbakeføring'):
         render_decisions(st, namespace=f'{namespace}_legacy')

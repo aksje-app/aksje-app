@@ -302,7 +302,7 @@ def decide_learning_evidence(parameter, evidence_key, decision, *, actor, confir
     from learning_evidence import at
     from learning_experiments import checksum
     from learning_parameter_registry import PARAMETERS
-    from learning_weekly_runtime import INPUTS, STATE, dataset_key, production_profile
+    from learning_weekly_runtime import INPUTS, STATE, dataset_key, production_profile, worker_lock
 
     if not actor or decision not in {'APPROVE', 'REJECT', 'DEFER'}:
         raise PermissionError('Krever brukeridentitet og gyldig beslutning')
@@ -362,5 +362,10 @@ def decide_learning_evidence(parameter, evidence_key, decision, *, actor, confir
         change(doc, _metadata(doc))
         return doc
 
-    service.mutate_json(KEY, transform)
+    with worker_lock(service) as acquired:
+        if not acquired:
+            raise RuntimeError('En læringskjøring pågår. Prøv beslutningen etter kjøringen.')
+        if (service.read_json(INPUTS, {}) or {}).get(parameter) != evidence_key:
+            raise ValueError('Kildereferansen er endret siden siden ble åpnet')
+        service.mutate_json(KEY, transform)
     return answer

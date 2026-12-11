@@ -218,7 +218,8 @@ def run(service, *, now=None, deadline=45):
         _state_update(service, job=checkpoint)
     config, strategy = (checkpoint['config'], checkpoint['strategy_id']) if checkpoint['started_at'] == now.isoformat() else production_profile(service)
     settings = service.read_json('controlled_learning/state.json', {}) or {}
-    if settings.get('emergency_stop'):
+    if settings.get('emergency_stop') or (checkpoint['kind'] == 'WEEKLY'
+            and (not settings.get('enabled', True) or not settings.get('automatic_evaluation', True))):
         return {'status': 'PAUSED'}
     if config != checkpoint['config'] or strategy != checkpoint['strategy_id']:
         _state_update(service, job={**checkpoint, 'status': 'STALE_PROFILE'})
@@ -265,9 +266,19 @@ def run(service, *, now=None, deadline=45):
             database['projected_30_day_growth_bytes'] = int(change * timedelta(days=30) / elapsed)
     if database:
         database['measured_at'] = now.isoformat()
+    from learning_operational_metrics import realized_change, required_delivery
+    try:
+        report_delivery = required_delivery(service, now)
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        report_delivery = {'status': type(exc).__name__}
+    try:
+        realized = realized_change(service, governance.get('history', []), now)
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        realized = {'status': type(exc).__name__}
     checkpoint.update(status='COMPLETED', completed_at=now.isoformat(), database=database,
                       rows={**inspected, **_next_rows(strategy)}, completed_comparisons=completed,
                       proposals=proposals, approvals=approvals, rejected=rejected,
+                      report_delivery=report_delivery, realized=realized,
                       qualified_sessions=qualified, input_sessions=input_sessions,
                       resources={'last_attempt_wall_seconds': round(monotonic()-started, 3),
                                  'last_attempt_cpu_seconds': round(process_time()-cpu, 3),

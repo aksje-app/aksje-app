@@ -183,6 +183,8 @@ services:
         value: "false"
       - key: DATABASE_URL
         sync: false
+      - key: NOK_DEPLOYMENT_ID
+        sync: false
       - key: PUSHOVER_APP_TOKEN
         sync: false
       - key: PUSHOVER_USER_KEY

@@ -1098,7 +1098,7 @@ def _weekly_due(now: datetime) -> bool:
 
 
 @tracked_job('Autonomi · læringsvedlikehold')
-def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader|None=None,legacy_reports=True)->dict[str,Any]:
+def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader|None=None,legacy_reports=True,legacy_baseline=True)->dict[str,Any]:
     current=now or datetime.now(timezone.utc)
     result={"status":"COMPLETED","daily":{"status":"NOT_DUE"},
             "weekly":{"status":"NOT_DUE","notification":{"attempted":False,"sent":False},
@@ -1151,7 +1151,7 @@ def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader
     if last_attempt:
         try: retry_due=(current.astimezone(timezone.utc)-datetime.fromisoformat(last_attempt.replace("Z","+00:00")).astimezone(timezone.utc)).total_seconds()>=21600
         except Exception: retry_due=True
-    baseline_due = not (isinstance(baseline,Mapping) and baseline.get("report_id")) and retry_due and (local.hour<6 or local.weekday()>=5)
+    baseline_due = legacy_baseline and not (isinstance(baseline,Mapping) and baseline.get("report_id")) and retry_due and (local.hour<6 or local.weekday()>=5)
     _breadcrumb("learning:maintenance:baseline_due", {"due": baseline_due, "retry_due": retry_due})
     baseline = {}
     _release_memory("learning_maintenance_before_baseline")

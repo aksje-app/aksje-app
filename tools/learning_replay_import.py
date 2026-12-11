@@ -14,6 +14,7 @@ def verify_sources(sessions, directory):
     references = {digest for row in sessions for digest in row['source_refs'].values()}
     if len(references) > 2000:
         raise ValueError('For mange kildereferanser')
+    decision_sources = {}
     for digest in sorted(references):
         if not digest or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             raise ValueError('Ugyldig kildereferanse')
@@ -25,6 +26,20 @@ def verify_sources(sessions, directory):
             actual = file_digest(file, 'sha256').hexdigest()
         if actual != digest:
             raise ValueError('Kildedokument samsvarer ikke med manifestet')
+    import json
+    from learning_experiments import checksum
+    for row in sessions:
+        decision_digest = row['source_refs']['decision_inputs']
+        if decision_digest not in decision_sources:
+            document = json.loads((directory / decision_digest).read_bytes())
+            if document.get('contract') != 'learning-2/decision-source-v1':
+                raise ValueError('Mangler versjonert beslutningsmanifest')
+            decision_sources[decision_digest] = document['sessions']
+        expected = decision_sources[decision_digest].get(row['session'])
+        if (not expected or expected.get('cycle_times') != row['expected_cycle_times']
+                or expected.get('cycle_data_sha256') != checksum(row['cycles'])
+                or expected.get('coverage') != row['coverage']):
+            raise ValueError('Beslutningsbanen samsvarer ikke med det verifiserte kildemanifestet')
 
 
 def main():

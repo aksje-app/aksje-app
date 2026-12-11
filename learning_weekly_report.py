@@ -37,11 +37,21 @@ def render_pdf(run):
                 f'Nettoavkastning {base["return_pct"]:.2f}% / {trial["return_pct"]:.2f}%, '
                 f'verdifall {base["max_drawdown_pct"]:.2f}% / {trial["max_drawdown_pct"]:.2f}%, '
                 f'nedre grense per økt {comparison["lower_bound_session_pp"]:.3f} pp.')
+            add(f'Lukkede handler {base["closed_trades"]} / {trial["closed_trades"]}, '
+                f'kostnader inkludert slippage {base["cost_nok"]:,.0f} / {trial["cost_nok"]:,.0f} NOK, '
+                f'Sharpe {base["sharpe"] if base["sharpe"] is not None else "mangler"} / '
+                f'{trial["sharpe"] if trial["sharpe"] is not None else "mangler"}.')
     add('Ressurser, database og videre oppfølging', 'Heading2')
     for resource, value in {**run['resources'], **run['database']}.items():
         add(f'{resource} · {value}')
     add(f'Neste planlagte evaluering {run["next_due"]}.')
-    add('Målt nytte · vurderingsklare forslag og begrunnede avslag. Realisert effekt krever en godkjent endring med etterfølgende kvalifiserte målinger.')
+    delivery = run.get('report_delivery') or {}
+    add(f'Obligatoriske rapporter siste uke · {delivery.get("delivered_count", 0)} bekreftede leveringer · '
+        f'Maksimal forsinkelse {delivery.get("maximum_minutes")} min.')
+    realized = run.get('realized') or {}
+    add(f'Realisert oppfølging · {realized.get("status", "venter")}')
+    if 'difference_pp' in realized:
+        add(f'Observert differanse {realized["difference_pp"]:+.2f} pp. {realized["basis"]}')
     output = BytesIO()
     SimpleDocTemplate(output, title=f'Learning 2.0 {run["id"]}').build(story)
     return output.getvalue()
@@ -70,10 +80,13 @@ def deliver(service, *, now=None):
         record = {'report_id': 'L2-' + week, 'public_pdf_name': f'Learning_2_{week}.pdf',
                   'public_report_token': token_urlsafe(32), 'attempts': 0, 'state': 'PREPARED',
                   'legacy_sent': bool(legacy and (legacy.get('notification') or {}).get('sent'))}
+        if record['legacy_sent']:
+            record.update(state='ALREADY_NOTIFIED', public_report_token=legacy.get('public_report_token'),
+                          public_pdf_name=legacy.get('public_pdf_name'))
         record = service.write_json_immutable(key, record)
     if record['state'] == 'PREPARED':
         publish_durable_pdf(record, render_pdf(run), document_kind='learning')
-        record.update(state='ALREADY_NOTIFIED' if record['legacy_sent'] else 'PUBLISHED')
+        record.update(state='PUBLISHED')
         service.write_json(key, record)
     if record['state'] not in {'PUBLISHED', 'RETRY'} or record['attempts'] >= ATTEMPTS:
         return record

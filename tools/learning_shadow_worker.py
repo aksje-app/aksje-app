@@ -38,7 +38,7 @@ def weekly():
             return
         result = run(service)
         report = deliver(service)
-        observations = run_learning_maintenance(legacy_reports=False)
+        observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
         print(json.dumps({'evaluation': result, 'delivery': report.get('state', report.get('status')),
                           'observations': observations.get('status')}, default=str))
 
