@@ -3,7 +3,7 @@
 FROM postgres:18-bookworm AS repack-builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential ca-certificates curl unzip \
-       postgresql-server-dev-18 libreadline-dev zlib1g-dev libssl-dev liblz4-dev libzstd-dev \
+       postgresql-server-dev-18 libreadline-dev zlib1g-dev libssl-dev liblz4-dev libzstd-dev libnuma-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 RUN curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
