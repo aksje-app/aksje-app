@@ -1,0 +1,11 @@
+# Dedicated client only: no PostgreSQL server or application startup.
+FROM postgres:18-bookworm
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-psycopg2 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY tools/repack_storage.py tools/logical_storage_transfer.py /operator/tools/
+RUN pg_dump --version && pg_restore --version && python3 -c 'import psycopg2'
+ENV PYTHONUNBUFFERED=1 TRANSFER_ACTION=preflight
+USER postgres
+WORKDIR /operator
+ENTRYPOINT ["python3", "/operator/tools/logical_storage_transfer.py"]
