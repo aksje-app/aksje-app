@@ -46,32 +46,46 @@ def _cutoff(now, age):
 def dry_run(storage, now):
     totals = {}
     with closing(storage._conn()) as conn:
-        conn.set_session(readonly=True)
+        conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
         for key, age in STREAMS.items():
-            with conn, conn.cursor() as cur:
-                _bound(cur, dry=True)
-                cur.execute("""
-                    WITH inventory AS MATERIALIZED (
-                        SELECT id,octet_length(payload) AS bytes
-                        FROM app_jsonl_store WHERE name=%s AND created_at COLLATE "C" < %s
-                          AND created_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+[+]00$'
-                          AND pg_input_is_valid(created_at, 'timestamp with time zone')
-                    )
-                    SELECT count(*) FILTER (WHERE bytes<=%s),
-                           coalesce(sum(bytes) FILTER (WHERE bytes<=%s),0),
-                           min(id) FILTER (WHERE bytes<=%s),
-                           max(id) FILTER (WHERE bytes<=%s),
-                           count(*) FILTER (WHERE bytes>%s)
-                    FROM inventory
-                """, (key, _cutoff(now, age)) + (MAX_ROW_BYTES,)*5)
-                rows, size, first, last, oversized = cur.fetchone()
-                totals[key] = dict(rows=rows, logical_bytes=size, first_id=first, last_id=last,
-                                   cutoff=_cutoff(now, age), oversized_preserved=oversized)
+            totals[key] = _inventory_stream(conn, key, now, age)
         with conn.cursor() as cur:
             cur.execute('SELECT pg_database_size(current_database())')
             size = cur.fetchone()[0]
         duplicates = _deduplicate(conn, apply=False)
     return {'status': 'DRY_RUN', 'streams': totals, 'database_bytes': size, 'duplicates': duplicates}
+
+
+def _inventory_stream(conn, key, now, age):
+    cutoff = _cutoff(now, age)
+    totals = dict(rows=0, logical_bytes=0, first_id=None, last_id=None, cutoff=cutoff,
+                  oversized_preserved=0, invalid_preserved=0)
+    after = 0
+    with conn, conn.cursor() as cur:
+        _bound(cur, dry=True)
+        while True:
+            # Reuse (name,id) for each small page. The live table is too large
+            # for an unbounded count with a timestamp cast over the full scan.
+            cur.execute("""
+                SELECT id,created_at,octet_length(payload) FROM app_jsonl_store
+                WHERE name=%s AND id>%s AND created_at COLLATE "C" < %s
+                ORDER BY id LIMIT 5000
+            """, (key, after, cutoff))
+            page = cur.fetchall()
+            if not page:
+                return totals
+            after = page[-1][0]
+            for row_id, created_at, size in page:
+                if not _valid_expiry(created_at, now, age):
+                    totals['invalid_preserved'] += 1
+                    continue
+                if size > MAX_ROW_BYTES:
+                    totals['oversized_preserved'] += 1
+                    continue
+                totals['first_id'] = totals['first_id'] or row_id
+                totals['last_id'] = row_id
+                totals['rows'] += 1
+                totals['logical_bytes'] += size
 
 
 def _encode(rows):
@@ -170,9 +184,12 @@ def _deduplicate(conn, *, apply, now=None):
     return result
 
 
-def _valid_expiry(row, now, age):
+def _valid_expiry(raw, now, age):
     try:
-        created = datetime.fromisoformat(row[3])
+        # Match the UTC representation emitted by NOW()::TEXT in this store.
+        if ' ' not in raw or not raw.endswith('+00'):
+            return False
+        created = datetime.fromisoformat(raw)
     except (TypeError, ValueError):
         return False
     return created.tzinfo is not None and created <= now - age
@@ -190,8 +207,6 @@ def _batch(conn, key, now, *, expire_archives=False):
         cur.execute("""
             SELECT id,name,payload,created_at FROM app_jsonl_store
             WHERE name=%s AND created_at COLLATE "C" < %s
-              AND created_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+[+]00$'
-                      AND pg_input_is_valid(created_at, 'timestamp with time zone')
               AND octet_length(payload) <= %s
             ORDER BY id LIMIT %s FOR UPDATE SKIP LOCKED
         """, (key, cutoff, MAX_ROW_BYTES, BATCH))
@@ -199,7 +214,7 @@ def _batch(conn, key, now, *, expire_archives=False):
         rows = []
         byte_budget = MAX_RAW // 2
         for row in candidates:
-            if not _valid_expiry(row, now, age):
+            if not _valid_expiry(row[3], now, age):
                 continue
             byte_budget -= len(row[2].encode()) + 256
             if byte_budget < 0:
