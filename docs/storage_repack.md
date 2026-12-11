@@ -29,6 +29,8 @@ command or a receipt. One table is repacked per invocation.
 | `REPACK_EXPECTED_PG_MAJOR` | Actual server major; default `18`, supported operator range 16–18 |
 | `REPACK_DISK_EVIDENCE` | JSON object described below |
 | `REPACK_AUDIT_EVIDENCE` | JSON object described below |
+| `REPACK_COMPATIBILITY_EVIDENCE` | Optional separate complete compatibility certificate; required only for the explicitly acknowledged nonstandard-JSON branch |
+| `REPACK_ACCEPT_PREEXISTING_NONSTANDARD_JSON` | Must be exactly `true` to use that separate branch; absent/false preserves the strict standard-JSON gate |
 | `REPACK_APPROVAL_SHA256` | Exact fresh preflight manifest for either mutating action |
 | `REPACK_WAL_RESERVE_BYTES` | Default 1 GiB; must also be at least server `max_wal_size` and at least 512 MiB |
 | `REPACK_DISK_MAX_AGE_SECONDS` | Default 300; cannot exceed 600 |
@@ -71,6 +73,44 @@ This is operator-supplied evidence, not a self-authenticating approval or a
 substitute for checking the audit receipt. The original audit must exist and
 have complete coverage; never relabel an `INCOMPLETE` audit. The audit timestamp
 must be within 24 hours. Required domain/history checks remain separate gates.
+
+### Explicit preservation of known historical nonstandard JSON
+
+The ordinary `status=AUDITED` path is unchanged. A strict original audit with
+`status=INCOMPLETE` can only be considered through an explicit separate branch:
+
+1. Keep the **full original summary**, including table counts, raw-hash counts
+   and original status, as `REPACK_AUDIT_EVIDENCE`. Add the verified resource ID
+   and `exception_rows`, the original complete private `INVALID_JSON` row events.
+2. Supply the separately generated `audit_json_compatibility` result as
+   `REPACK_COMPATIBILITY_EVIDENCE`, adding that same verified resource ID.
+3. Review its exact exception paths and counts privately, then set
+   `REPACK_ACCEPT_PREEXISTING_NONSTANDARD_JSON=true` to acknowledge preservation
+   of those existing values. This is not permission to normalize or repair them.
+4. Obtain and approve a fresh repack preflight manifest. The original exception
+   set and complete compatibility certificate are independently hashed into that
+   manifest. A changed certificate invalidates the previous approval.
+
+The gate requires original full raw coverage, no unvisited/oversized rows, only
+the strict `INVALID_JSON` exception category, exact original/certificate
+database-resource-snapshot binding, identical complete exception sets, and
+matching constant/token counts. Each certified source must be standard-invalid
+but application-valid, with complete raw member paths. Missing, duplicate,
+unexpected, unparseable or tampered certificate sources fail closed.
+
+The operator revalidates **every** exception's current raw SHA-256 and byte count
+in PostgreSQL during preflight and immediately before mutation. It performs no
+JSONB cast or JSON value conversion. Current per-table row counts must match
+the audit baseline. A controlled migration that adds canonical versions,
+receipts or other rows therefore requires a **new post-migration full audit and
+supplement** before repack. The repack's full raw fingerprints additionally
+detect all changes between the approved preflight and the apply preflight,
+and between the rewrite's before/after snapshots.
+
+The original strict audit remains INCOMPLETE; the compatibility certificate does
+not retroactively change it. It explains preservation compatibility for the
+identified historical encodings, not the financial correctness of their values.
+No application writer is modified and no NaN/Infinity value becomes null.
 
 ## Execution sequence
 

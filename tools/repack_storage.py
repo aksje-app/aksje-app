@@ -29,6 +29,7 @@ GIB = 1024 ** 3
 # report lock from execution_coordination; never acquire or cancel that lock.
 MAINTENANCE_LOCK_ID = 1245524311
 REPORT_EXECUTION_LOCK_ID = 1871502
+COMPATIBILITY_STATUS = 'WHOLE_DATASET_AUDITED_WITH_PREEXISTING_NONSTANDARD_JSON'
 
 
 class SafetyError(ValueError):
@@ -88,6 +89,8 @@ class Config:
     approval: str = ''
     disk: dict = field(default_factory=dict)
     audit: dict = field(default_factory=dict)
+    compatibility: dict = field(default_factory=dict)
+    accept_preexisting_nonstandard: bool = False
     connection: dict = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -140,7 +143,10 @@ class Config:
                          timeout_seconds=int(env.get('REPACK_TIMEOUT_SECONDS', '3600')),
                          approval=env.get('REPACK_APPROVAL_SHA256', ''),
                          disk=_json_env(env, 'REPACK_DISK_EVIDENCE'),
-                         audit=_json_env(env, 'REPACK_AUDIT_EVIDENCE'), connection=connection)
+                         audit=_json_env(env, 'REPACK_AUDIT_EVIDENCE'),
+                         compatibility=_json_env(env, 'REPACK_COMPATIBILITY_EVIDENCE'),
+                         accept_preexisting_nonstandard=env.get('REPACK_ACCEPT_PREEXISTING_NONSTANDARD_JSON') == 'true',
+                         connection=connection)
         except ValueError as exc:
             if isinstance(exc, SafetyError):
                 raise
@@ -186,13 +192,128 @@ def verify_disk(config, table_bytes, max_wal_size, *, now=None):
             'source': 'operator-supplied Render disk metrics; not pg_database_size'}
 
 
-def verify_audit(config, *, now=None):
+def _exception_identity(row):
+    if (not isinstance(row, dict) or row.get('table') not in TABLES or not isinstance(row.get('name'), str)
+            or (row['table'] == 'app_kv_store' and row.get('id') is not None)
+            or (row['table'] == 'app_jsonl_store' and type(row.get('id')) is not int)
+            or type(row.get('wire_bytes')) is not int or not 0 <= row['wire_bytes'] <= 128 * 1024**2
+            or not re.fullmatch('[0-9a-f]{64}', str(row.get('wire_sha256', '')))):
+        raise SafetyError('Compatibility exception source identity or raw checksum is invalid')
+    return row['table'], row['name'], row.get('id')
+
+
+def _verify_compatibility_metadata(config, now):
+    original, certificate = config.audit, config.compatibility
+    if not config.accept_preexisting_nonstandard:
+        raise SafetyError('Pre-existing nonstandard JSON requires explicit separate acknowledgement')
+    fields = ('rows', 'expected_rows', 'hashed_rows', 'valid_json_rows', 'unvisited_rows')
+    counts = original.get('classifications', {})
+    if (any(type(original.get(field)) is not int or original[field] < 0 for field in fields)
+            or not (original['rows'] == original['expected_rows'] == original['hashed_rows'])
+            or original['unvisited_rows'] != 0 or not isinstance(counts, dict)
+            or set(counts) - {'VALID_JSON', 'VALID_JSON_ARRAY', 'INVALID_JSON'}
+            or any(type(value) is not int or value < 0 for value in counts.values())
+            or sum(counts.values()) != original['rows']
+            or counts.get('VALID_JSON', 0) + counts.get('VALID_JSON_ARRAY', 0) != original['valid_json_rows']
+            or counts.get('INVALID_JSON', 0) <= 0):
+        raise SafetyError('Original nonstandard-JSON audit lacks complete raw coverage or has other failures')
+    expected = counts['INVALID_JSON']
+    if (certificate.get('status') != COMPATIBILITY_STATUS
+            or certificate.get('resource_id') != config.resource_id
+            or certificate.get('database') != config.database
+            or certificate.get('original_status') != 'INCOMPLETE'
+            or certificate.get('original_coverage_sha256') != original['coverage_sha256']
+            or certificate.get('original_rows') != original['rows']
+            or certificate.get('original_standard_valid_rows') != original['valid_json_rows']
+            or certificate.get('automatic_repack_approval') is not False
+            or certificate.get('exception_classifications') != {'PREEXISTING_NONSTANDARD_JSON_CONSTANTS': expected}
+            or certificate.get('whole_dataset_application_json_valid_rows') != original['rows']
+            or not re.fullmatch('[0-9a-f]{64}', str(certificate.get('supplement_coverage_sha256', '')))):
+        raise SafetyError('Compatibility certificate is not bound to the original full audit and target')
+    for key, value in (('expected_exception_rows', expected), ('rows', expected),
+                       ('matched_raw_sha256_rows', expected), ('application_json_valid_rows', expected),
+                       ('json_standard_valid_rows', 0), ('unvisited_exception_rows', 0)):
+        if type(certificate.get(key)) is not int or certificate[key] != value:
+            raise SafetyError('Compatibility certificate exception coverage is incomplete')
+    if _timestamp(certificate.get('original_snapshot_at')) != _timestamp(original['snapshot_at']):
+        raise SafetyError('Compatibility certificate refers to another original snapshot')
+    _fresh(certificate.get('snapshot_at'), 86400, now)
+    if _timestamp(certificate['snapshot_at']) < _timestamp(original['snapshot_at']):
+        raise SafetyError('Compatibility supplement predates the original audit')
+    originals, sources = original.get('exception_rows'), certificate.get('exception_sources')
+    if not isinstance(originals, list) or not isinstance(sources, list) or len(originals) != expected or len(sources) != expected:
+        raise SafetyError('Both original and certified exception lists must be exact and complete')
+    source_by_id, original_by_id = {}, {}
+    for row in originals:
+        identity = _exception_identity(row)
+        if identity in original_by_id or row.get('status') != 'INVALID_JSON' or row.get('json_valid') is not False:
+            raise SafetyError('Original exception set is duplicated or not an invalid-JSON row set')
+        original_by_id[identity] = row
+    totals = {}
+    for row in sources:
+        identity = _exception_identity(row)
+        prior = original_by_id.get(identity)
+        if (identity in source_by_id or prior is None
+                or row.get('status') != 'PREEXISTING_NONSTANDARD_JSON_CONSTANTS'
+                or row.get('raw_matches_original') is not True
+                or row.get('json_standard_valid') is not False or row.get('application_json_valid') is not True
+                or row.get('raw_object_member_paths_complete') is not True
+                or not (row['wire_sha256'] == row.get('original_wire_sha256') == prior['wire_sha256'])
+                or not (row['wire_bytes'] == row.get('original_wire_bytes') == prior['wire_bytes'])):
+            raise SafetyError('Certified source differs from an original exception or failed its compatibility check')
+        tokens = row.get('constant_tokens')
+        if (not isinstance(tokens, dict) or not tokens or set(tokens) - {'NaN', 'Infinity', '-Infinity'}
+                or any(type(value) is not int or value <= 0 for value in tokens.values())
+                or row.get('constant_nodes') != tokens):
+            raise SafetyError('Compatibility source constants are missing, unexpected or incompletely classified')
+        for key, value in tokens.items():
+            totals[key] = totals.get(key, 0) + value
+        source_by_id[identity] = row
+    if certificate.get('constant_tokens') != totals or certificate.get('constant_nodes') != totals:
+        raise SafetyError('Compatibility certificate constant totals disagree with its exact source set')
+    table_counts = original.get('tables', {})
+    if (not isinstance(table_counts, dict) or set(table_counts) != set(TABLES)
+            or any(not isinstance(table_counts[table], dict)
+                   or type(table_counts[table].get('expected_rows')) is not int
+                   or table_counts[table]['expected_rows'] != table_counts[table].get('rows') for table in TABLES)
+            or sum(table_counts[table]['expected_rows'] for table in TABLES) != original['rows']):
+        raise SafetyError('Original per-table complete row counts are required for compatibility')
+    return list(source_by_id.values())
+
+
+def revalidate_compatibility_sources(config, sources):
+    """Read-only raw SHA check; no JSONB cast or NaN conversion is performed."""
+    with closing(_read_connection(config)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout='30s'")
+        cur.execute("SELECT current_database(), current_setting('server_encoding')")
+        if cur.fetchone() != (config.database, 'UTF8'):
+            raise SafetyError('Compatibility source verification reached a different database or encoding')
+        for source in sources:
+            table, name, row_id = _exception_identity(source)
+            where = 'name=%s' if table == 'app_kv_store' else 'name=%s AND id=%s'
+            args = (source['wire_bytes'], name) if row_id is None else (source['wire_bytes'], name, row_id)
+            cur.execute("SELECT octet_length(payload),CASE WHEN octet_length(payload)=%s "
+                        "THEN encode(sha256(convert_to(payload,'UTF8')),'hex') END FROM "
+                        + table + ' WHERE ' + where, args)
+            row = cur.fetchone()
+            if row != (source['wire_bytes'], source['wire_sha256']):
+                raise SafetyError('A certified nonstandard-JSON source is missing or has changed')
+
+
+def verify_audit(config, *, now=None, invariants=None):
     evidence = config.audit
-    if (evidence.get('status') != 'AUDITED' or evidence.get('database') != config.database
+    if (evidence.get('status') not in ('AUDITED', 'INCOMPLETE') or evidence.get('database') != config.database
             or evidence.get('resource_id') != config.resource_id
             or not re.fullmatch('[0-9a-f]{64}', str(evidence.get('coverage_sha256', '')))):
         raise SafetyError('A completed audit for this exact database resource is required')
-    _fresh(evidence.get('snapshot_at'), 86400, now or datetime.now(timezone.utc))
+    now = now or datetime.now(timezone.utc)
+    _fresh(evidence.get('snapshot_at'), 86400, now)
+    if evidence['status'] == 'INCOMPLETE':
+        sources = _verify_compatibility_metadata(config, now)
+        if (not isinstance(invariants, dict) or set(invariants) != set(TABLES)
+                or any(invariants[table].get('rows') != evidence['tables'][table]['expected_rows'] for table in TABLES)):
+            raise SafetyError('Current table row counts differ from the original compatibility audit')
+        revalidate_compatibility_sources(config, sources)
     return evidence['coverage_sha256']
 
 
@@ -353,13 +474,18 @@ def preflight(config):
     before = inspect_database(config)
     invariants = fingerprints(config)
     disk = verify_disk(config, before['relations'][config.table]['total_bytes'], before['max_wal_size'])
-    audit_hash = verify_audit(config)
+    audit_hash = verify_audit(config, invariants=invariants)
     plan = {'target': config.target, 'resource_id': config.resource_id, 'host': config.host,
             'database': config.database, 'table': config.table, 'pg_major': config.pg_major,
             'extension': before['extension'], 'client_version': CLIENT_VERSION,
             'target_relation': before['relations'][config.table], 'invariants': invariants,
             'audit_coverage_sha256': audit_hash, 'wal_reserve_bytes': config.wal_reserve_bytes,
             'required_free_bytes_exclusive': disk['required_free_bytes_exclusive']}
+    if config.audit['status'] == 'INCOMPLETE':
+        plan.update(audit_original_status='INCOMPLETE',
+                    compatibility_certificate_sha256=_hash(config.compatibility),
+                    original_exception_set_sha256=_hash(config.audit['exception_rows']),
+                    preexisting_nonstandard_json_acknowledged=True)
     return {'manifest': _hash(plan), 'plan': plan, 'before': before, 'disk': disk}
 
 
@@ -468,6 +594,9 @@ def _run_locked(config, output, checkpoint):
     if not config.approval or config.approval != receipt['manifest']:
         raise SafetyError('Apply/setup requires the exact current preflight manifest')
     verify_disk(config, receipt['before']['relations'][config.table]['total_bytes'], receipt['before']['max_wal_size'])
+    if config.audit.get('status') == 'INCOMPLETE':
+        sources = _verify_compatibility_metadata(config, datetime.now(timezone.utc))
+        revalidate_compatibility_sources(config, sources)
     if config.action == 'setup-extension':
         checkpoint()
         _setup_extension(config)

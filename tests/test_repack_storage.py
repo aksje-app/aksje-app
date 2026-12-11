@@ -265,3 +265,99 @@ def test_active_report_is_observed_and_never_cancelled(pg, monkeypatch):
             assert cur.fetchone()[0] is True
     finally:
         report.close()
+
+
+def _compatibility_fixture(pg, monkeypatch):
+    from services.full_storage_audit import audit_all, audit_json_compatibility
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO app_kv_store(name,payload) VALUES ('super_portfolio/state.json','{\"v\":NaN}')")
+        cur.execute("INSERT INTO app_kv_store(name,payload) VALUES ('other.json','{}')")
+    events = []
+    original = audit_all(pg, emit=events.append)
+    exceptions = [event for event in events if event['kind'] == 'row' and event['status'] == 'INVALID_JSON']
+    supplement = audit_json_compatibility(pg, original, exceptions)
+    def connect(_config):
+        conn = pg._conn()
+        conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
+        return conn
+    monkeypatch.setattr(repack, '_read_connection', connect)
+    config = replace(_config(), database=original['database'],
+                     audit={**original, 'resource_id': 'dpg-restore-a', 'exception_rows': exceptions},
+                     compatibility={**supplement, 'resource_id': 'dpg-restore-a'},
+                     accept_preexisting_nonstandard=True)
+    return config, repack.fingerprints(config)
+
+
+def test_nonstandard_repack_evidence_requires_ack_and_keeps_original_incomplete(pg, monkeypatch):
+    config, invariants = _compatibility_fixture(pg, monkeypatch)
+    assert repack.verify_audit(config, invariants=invariants) == config.audit['coverage_sha256']
+    assert config.audit['status'] == 'INCOMPLETE'
+    with pytest.raises(repack.SafetyError, match='acknowledgement'):
+        repack.verify_audit(replace(config, accept_preexisting_nonstandard=False), invariants=invariants)
+    with pytest.raises(repack.SafetyError):
+        repack.verify_audit(replace(config, compatibility={}), invariants=invariants)
+    with pytest.raises(repack.SafetyError, match='row counts'):
+        repack.verify_audit(config)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('status', 'AUDITED'), ('resource_id', 'dpg-other-a'), ('database', 'other_database'),
+    ('original_coverage_sha256', 'f' * 64), ('original_status', 'AUDITED'),
+    ('matched_raw_sha256_rows', 0), ('unvisited_exception_rows', 1),
+    ('constant_tokens', {'NaN': 99}), ('automatic_repack_approval', True),
+    ('exception_sources', []),
+])
+def test_nonstandard_certificate_tampering_cannot_open_gate(pg, monkeypatch, field, value):
+    config, invariants = _compatibility_fixture(pg, monkeypatch)
+    bad = replace(config, compatibility={**config.compatibility, field: value})
+    with pytest.raises(repack.SafetyError):
+        repack.verify_audit(bad, invariants=invariants)
+
+
+@pytest.mark.parametrize('change', ['wrong_hash', 'wrong_key', 'duplicate', 'unparseable', 'missing_original'])
+def test_nonstandard_certificate_exact_exception_set_is_required(pg, monkeypatch, change):
+    config, invariants = _compatibility_fixture(pg, monkeypatch)
+    certificate = json.loads(json.dumps(config.compatibility))
+    audit_evidence = json.loads(json.dumps(config.audit))
+    if change == 'wrong_hash':
+        certificate['exception_sources'][0]['wire_sha256'] = '0' * 64
+    elif change == 'wrong_key':
+        certificate['exception_sources'][0]['name'] = 'other.json'
+    elif change == 'duplicate':
+        certificate['exception_sources'] *= 2
+    elif change == 'unparseable':
+        certificate['exception_sources'][0]['application_json_valid'] = False
+    elif change == 'missing_original':
+        audit_evidence['exception_rows'] = []
+    with pytest.raises(repack.SafetyError):
+        repack.verify_audit(replace(config, audit=audit_evidence, compatibility=certificate), invariants=invariants)
+
+
+@pytest.mark.parametrize('change', ['unparseable', 'new_row', 'missing_row', 'new_nan_value'])
+def test_nonstandard_sources_are_revalidated_in_current_postgres(pg, monkeypatch, change):
+    config, _ = _compatibility_fixture(pg, monkeypatch)
+    with pg._conn() as conn, conn.cursor() as cur:
+        if change == 'unparseable':
+            cur.execute("UPDATE app_kv_store SET payload='{broken' WHERE name='super_portfolio/state.json'")
+        elif change == 'new_nan_value':
+            cur.execute("UPDATE app_kv_store SET payload='{\"v\":Infinity}' WHERE name='super_portfolio/state.json'")
+        elif change == 'new_row':
+            cur.execute("INSERT INTO app_kv_store(name,payload) VALUES ('new.json','{\"v\":NaN}')")
+        else:
+            cur.execute("DELETE FROM app_kv_store WHERE name='super_portfolio/state.json'")
+    with pytest.raises(repack.SafetyError):
+        repack.verify_audit(config, invariants=repack.fingerprints(config))
+
+
+def test_compatibility_certificate_is_bound_into_preflight_manifest(pg, monkeypatch):
+    config, invariants = _compatibility_fixture(pg, monkeypatch)
+    monkeypatch.setattr(repack, '_client_version', lambda config: repack.CLIENT_VERSION)
+    monkeypatch.setattr(repack, 'inspect_database', lambda config: _receipt()['before'])
+    first = repack.preflight(config)
+    assert first['plan']['audit_original_status'] == 'INCOMPLETE'
+    assert first['plan']['compatibility_certificate_sha256'] == repack._hash(config.compatibility)
+    changed = replace(config, compatibility={**config.compatibility, 'supplement_coverage_sha256': '1' * 64})
+    assert repack.preflight(changed)['manifest'] != first['manifest']
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT payload FROM app_kv_store WHERE name='super_portfolio/state.json'")
+        assert cur.fetchone()[0] == '{"v":NaN}'

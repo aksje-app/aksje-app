@@ -62,3 +62,58 @@ additive claim about reclaimable physical PostgreSQL pages. Measure physical
 database/relation bytes before and after an authorized rewrite.
 
 No sampling, missing-record assumptions, or destructive-scope expansion is used.
+
+## Separate compatibility evidence for historical Python JSON constants
+
+Python's default JSON writer/reader supports `NaN`, `Infinity` and `-Infinity`,
+although these tokens are outside standard JSON. An `INVALID_JSON` result from
+the strict audit therefore needs classification before it is called data
+corruption. The strict result remains **INCOMPLETE**, with its original coverage
+hash and classifications unchanged.
+
+Use the read-only API below with the original summary and **every** original
+`INVALID_JSON` row event from the private evidence stream:
+
+```python
+from services.full_storage_audit import audit_json_compatibility
+
+supplement = audit_json_compatibility(
+    storage, original_summary, original_exception_rows, emit=private_evidence_writer,
+)
+```
+
+The original audit must already have `rows == expected_rows == hashed_rows`,
+`unvisited_rows == 0`, consistent counts, and no failures other than strict JSON
+validation. The supplied exception set must be complete and unique. Every row
+is fetched by its exact table/name/id and must match the original raw UTF-8 hash
+and byte count. Defaults limit each exception to 64 MiB, each statement to 30
+seconds and the supplement snapshot to 5 minutes.
+
+The supplement checks the actual default Python decoder and the standard-token
+decoder separately. It counts nonstandard tokens and all raw constant nodes,
+then emits escaped JSON Pointer paths plus object-member ordinals. These
+ordinals distinguish duplicate raw object keys; no constant node is silently
+lost merely because the usual dict decoder keeps only the last duplicate key.
+Quoted words such as `"NaN"` do not count as nonstandard numeric nodes. Paths
+contain field names and belong in private evidence; payload values are never
+emitted.
+
+Only when **every** original exception is raw-hash matched, Python-parseable and
+fully explained by those known constants does the separate supplement return:
+
+`WHOLE_DATASET_AUDITED_WITH_PREEXISTING_NONSTANDARD_JSON`
+
+Its `original_status` still says `INCOMPLETE`; `original_coverage_sha256` links
+the unchanged strict audit, while `supplement_coverage_sha256` identifies the
+new diagnostic evidence. `exception_sources` contains the original/observed
+hashes, identities, standard/application validity flags and token/node counts
+for each exception. No data is rewritten, no NaN becomes null, and
+`automatic_repack_approval` is false.
+
+Missing/changed rows, a missing or duplicate exception, unparseable content,
+oversized rows, incomplete path coverage and output failures cannot produce a
+complete certificate. A syntax-valid row whose original failure cannot be
+reproduced is also not automatically cleared. The supplement describes the
+**original audited snapshot**; it does not assert that unrelated live rows have
+never changed afterwards. After logical migrations, run a new full audit and
+supplement before physical maintenance.
