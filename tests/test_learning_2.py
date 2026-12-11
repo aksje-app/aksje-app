@@ -397,10 +397,22 @@ def test_source_worker_checkpoints_folds_and_waits_for_every_frozen_forward_day(
     identifier = intake.stage_history(service, packet, {'draft': 'fixture'}, now=NOW)
     assert intake.stage_history(service, packet, {'draft': 'fixture'}, now=NOW) == identifier
 
-    calls = []
-    def paired(packet, draft, parameter, config, **kwargs):
-        calls.append((packet['expected_sessions'], kwargs['sensitivity']))
-        return packet['sessions'], packet['sessions'] if kwargs['sensitivity'] else []
+    calls, amounts = [], []
+    def simulated_arm(draft, sessions, parameters):
+        amounts.append(parameters[next(iter(PARAMETERS))])
+        return sessions
+
+    def paired(packet, draft, parameter, config, *, replay_arm, sensitivity, **kwargs):
+        sessions = packet['sessions']
+        replay_arm(draft, sessions, config)
+        replay_arm(draft, sessions, {**config, parameter: config[parameter]+1})
+        if sensitivity:
+            replay_arm(draft, sessions, {**config, parameter: config[parameter]+2})
+        calls.append((packet['expected_sessions'], sensitivity))
+        return sessions, sessions if sensitivity else []
+
+    monkeypatch.setattr(replay, '_replay_days', simulated_arm)
+    monkeypatch.setattr(replay, 'process_time', lambda: 36)
     monkeypatch.setattr(replay, 'build_pairs', paired)
 
     name = next(iter(PARAMETERS))
@@ -408,9 +420,14 @@ def test_source_worker_checkpoints_folds_and_waits_for_every_frozen_forward_day(
     # The active pointer may still refer to a completed older deployment.
     service.write_json(INPUTS, {name: 'old.json'})
     service.write_json('old.json', {'strategy_id': 'prior', 'config_sha256': 'prior'})
-    assert replay.advance_one(service, now=NOW)['folds'] == 1
-    assert replay.advance_one(service, now=NOW)['folds'] == 2
+    for part in (1, 2):
+        assert replay.advance_one(service, now=NOW)['status'] == 'ARM_CHECKPOINTED'
+        assert replay.advance_one(service, now=NOW)['status'] == 'ARM_CHECKPOINTED'
+        assert replay.advance_one(service, now=NOW)['folds'] == part
+    assert replay.advance_one(service, now=NOW)['status'] == 'ARM_CHECKPOINTED'
+    assert replay.advance_one(service, now=NOW)['status'] == 'ARM_CHECKPOINTED'
     assert replay.advance_one(service, now=NOW)['status'] == 'EVIDENCE_PUBLISHED'
+    assert amounts == [73.0, 74.0, 75.0] * 3
     key = persisted()[name]
     assert len(calls) == 3 and key != 'old.json'
     assert len(service.read_json(key)['rows']) == 6
@@ -431,6 +448,7 @@ def test_source_worker_checkpoints_folds_and_waits_for_every_frozen_forward_day(
     assert status['waiting'][name] == {'received': 1, 'next_missing': forward[0]}
     assert len(calls) == 3
     intake.stage_forward(service, forward_row(forward[0]), now=scan)
+    assert replay.advance_one(service, now=scan)['status'] == 'ARM_CHECKPOINTED'
     assert replay.advance_one(service, now=scan)['phase'] == 'shadow'
     shadow = service.read_json(persisted()[name])
     assert shadow['history_key'] == key and shadow['shadow_frozen_at'] == NOW.isoformat()

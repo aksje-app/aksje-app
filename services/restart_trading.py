@@ -16,6 +16,7 @@ from services.storage_service import get_storage_service
 
 _CURRENT = ContextVar('explicit_restart_trading_session', default=None)
 _PREVIEW = ContextVar('non_persistent_production_preview', default=False)
+_COMPACT_REPLAY = ContextVar('compact_learning_replay_receipts', default=False)
 
 
 def current(family=None):
@@ -254,6 +255,14 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
     key = restart._key(period_id)
     request = dict(period=period_id,family=family,run_id=run_id,at=at,evidence=evidence,
                    settings=settings,strategy_input=strategy_input,account_ref=account_ref,routing_input=routing_input)
+    compact_replay = _COMPACT_REPLAY.get()
+    if compact_replay:
+        if not _PREVIEW.get() or type(storage) is not Memory or family != 'autonomy':
+            raise ValueError('Compact replay receipts require private Autonomy memory')
+        # Full inputs are already retained in the qualified source. Prevent
+        # costly repeated hashing of candidate and quote copies during replay.
+        request = {**{field: request[field] for field in ('period', 'family', 'run_id', 'at')},
+                   'research_input_sha256': digest(request)}
     request_hash = digest(request)
     answer = {}
     def mutation(bundle):
@@ -280,7 +289,8 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
         session.nav()
         result=deepcopy(result)
         payload=dict(run_id=run_id,request_sha256=request_hash,request=deepcopy(request),at=at,period_id=period_id,family=family,
-                     state=deepcopy(session.state),decisions=session.decisions,result=result)
+                     state=deepcopy(session.state),decisions=session.decisions,
+                     result={'execution_integrity': result['execution_integrity']} if compact_replay else result)
         def journal(current_doc):
             ledger.verify(current_doc);updated=ledger._copy_document(current_doc,session.storage)
             ledger._append(updated,'STRATEGY_RUN',payload);ledger.verify(updated);return updated
@@ -471,6 +481,7 @@ def replay_autonomy_sessions(bundle, sessions, parameters):
     previous_fills = 0
     result = []
     token = _PREVIEW.set(True)
+    compact = _COMPACT_REPLAY.set(True)
     try:
         for session in sessions:
             timestamp = session['decision_at']
@@ -502,5 +513,6 @@ def replay_autonomy_sessions(bundle, sessions, parameters):
             previous_fills += len(fills)
             previous_nav = nav
     finally:
+        _COMPACT_REPLAY.reset(compact)
         _PREVIEW.reset(token)
     return result

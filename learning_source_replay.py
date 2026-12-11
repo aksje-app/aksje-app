@@ -1,11 +1,12 @@
 """Advance reviewed Autonomy replay in bounded, restartable folds."""
 from datetime import datetime, timedelta, timezone
 import json
+from time import process_time
 
 from learning_evidence import CONTRACT, MIN_SESSIONS, at
 from learning_experiments import checksum
 from learning_parameter_registry import PARAMETERS
-from learning_replay_evidence import build_pairs
+from learning_replay_evidence import _replay_days, build_pairs
 from learning_source_intake import active_campaign, load_source, market_dates, restore_forward_cycles
 from learning_weekly_runtime import INPUTS, ROOT, STATE, production_profile, register_evidence_locked
 
@@ -14,6 +15,12 @@ SUMMARY = ROOT + 'intake_summary.json'
 JOURNAL_STATUS = ROOT + 'intake_journal.json'
 MAX_CHECKPOINT = 2 * 1024**2
 READY = {'KLAR FOR SKYGGESTEST', 'LOVENDE – KREVER MER TESTING'}
+ARM_SOFT_CPU_SECONDS = 35
+
+
+class ReplayDeferred(Exception):
+    """A completed arm can be reused in the next worker invocation."""
+
 
 
 def forward_calendar(markets, after):
@@ -39,6 +46,18 @@ def _save(service, progress, status, **detail):
     return progress['summary']
 
 
+def _receipt_metadata(service, progress, name, key):
+    cache = progress.setdefault('receipts', {})
+    cached = cache.get(name)
+    if cached and cached['key'] == key:
+        return cached
+    receipt = service.read_json(key) or {}
+    metadata = {field: receipt.get(field) for field in ('campaign_id', 'history_key', 'strategy_id', 'config_sha256')}
+    metadata['key'] = key
+    cache[name] = metadata
+    return metadata
+
+
 def _select_task(service, progress, campaign, config, state, inputs):
     plans = progress['plans']
     waiting = {}
@@ -48,7 +67,7 @@ def _select_task(service, progress, campaign, config, state, inputs):
         history_key = inputs.get(name)
         if not history_key or result.get('evidence_key') != history_key:
             continue
-        result_source = service.read_json(history_key) or {}
+        result_source = _receipt_metadata(service, progress, name, history_key)
         if (result_source.get('campaign_id') != campaign['id'] or result_source.get('history_key')
                 or progress['failed'].get(f'{name}:shadow')):
             continue
@@ -68,7 +87,7 @@ def _select_task(service, progress, campaign, config, state, inputs):
         if len(spec.candidates(config[name])) != 2 or progress['failed'].get(f'{name}:history'):
             continue
         prior_key = inputs.get(name)
-        prior = service.read_json(prior_key) if prior_key else None
+        prior = _receipt_metadata(service, progress, name, prior_key) if prior_key else None
         if prior and prior.get('strategy_id') == campaign['strategy_id'] and prior.get('config_sha256') == campaign['config_sha256']:
             continue
         return {'parameter': name, 'phase': 'history', 'expected_key': prior_key,
@@ -123,6 +142,22 @@ def advance_one(service, *, now=None):
         keys = campaign['history'][offset:offset + MIN_SESSIONS]
     else:
         keys = [campaign['forward'][day] for day in task['dates']]
+    arms = task.setdefault('arms', {})
+    advanced = False
+
+    def replay_arm(draft, rows, settings):
+        nonlocal advanced
+        key = checksum(settings)
+        if key in arms:
+            return arms[key]
+        if advanced and process_time() >= ARM_SOFT_CPU_SECONDS:
+            raise ReplayDeferred
+        arms[key] = _replay_days(draft, rows, settings)
+        advanced = True
+        task['attempts'] = 0
+        _save(service, progress, 'ARM_CHECKPOINTED', parameter=name, phase=phase, waiting=waiting)
+        return arms[key]
+
     try:
         draft = load_source(service, campaign['draft'])
         sessions = [load_source(service, key) for key in keys]
@@ -138,7 +173,9 @@ def advance_one(service, *, now=None):
         packet = {'strategy_id': strategy, 'config_sha256': config_hash, 'sessions': sessions,
                   'expected_sessions': task.get('dates', [row['session'] for row in sessions])}
         paired, sensitivity = build_pairs(packet, draft, name, config, strategy_id=strategy, now=now,
-                                         after=after, sensitivity=phase == 'history')
+                                         after=after, sensitivity=phase == 'history', replay_arm=replay_arm)
+    except ReplayDeferred:
+        return progress['summary']
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         progress['failed'][f'{name}:{phase}'] = str(exc)[:200]
         progress.pop('task')
@@ -151,6 +188,7 @@ def advance_one(service, *, now=None):
     if phase == 'history':
         task['part'] += 1
         task['attempts'] = 0
+        task.pop('arms', None)
         task['rows'].extend(paired)
         task['sensitivity'].extend(sensitivity)
         if task['part'] < 3:

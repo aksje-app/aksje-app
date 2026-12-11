@@ -107,7 +107,8 @@ def _replay_days(draft, rows, settings):
     return result
 
 
-def build_pairs(packet, draft, parameter, config, *, strategy_id, now, after=None, sensitivity=True):
+def build_pairs(packet, draft, parameter, config, *, strategy_id, now, after=None, sensitivity=True,
+                replay_arm=None):
     from learning_runtime import validate
 
     if packet['strategy_id'] != strategy_id or packet['config_sha256'] != checksum(config):
@@ -126,12 +127,13 @@ def build_pairs(packet, draft, parameter, config, *, strategy_id, now, after=Non
     values = PARAMETERS[parameter].candidates(config[parameter])
     if len(values) != 2:
         raise ValueError('To tillatte verdier kreves for sensitivitetsanalyse')
+    run_arm = replay_arm or _replay_days
     paired, neighbors = [], []
     for offset in range(0, len(sessions), MIN_SESSIONS):
         rows = sessions[offset:offset + MIN_SESSIONS]
-        champion_rows = _replay_days(draft, rows, config)
-        challenger_rows = _replay_days(draft, rows, {**config, parameter: values[0]})
-        neighbor_rows = (_replay_days(draft, rows, {**config, parameter: values[1]})
+        champion_rows = run_arm(draft, rows, config)
+        challenger_rows = run_arm(draft, rows, {**config, parameter: values[0]})
+        neighbor_rows = (run_arm(draft, rows, {**config, parameter: values[1]})
                          if sensitivity else [None] * len(rows))
         for row, champion, challenger, neighbor in zip(rows, champion_rows, challenger_rows, neighbor_rows):
             common = {key: row[key] for key in ('session', 'observed_at', 'decision_at', 'closed_at',
