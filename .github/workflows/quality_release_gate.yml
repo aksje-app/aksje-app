@@ -173,7 +173,7 @@ jobs:
         env:
           PYTHONPATH: .
           TEST_POSTGRES_URL: postgresql://test:test@localhost:5432/entry_exit_test
-        run: pytest -q tests/test_entry_exit_postgres.py tests/test_superfund_postgres.py tests/test_quality_turnaround_postgres.py tests/test_revision_trade_postgres.py tests/test_safe_database_maintenance.py tests/test_learning_outcome_integrity.py tests/test_learning_signal_coverage_basis.py tests/test_learning_quality_closeout.py tests/test_learning_cost_reference.py tests/test_newsapi_coordination.py tests/test_norway_primary_news.py tests/test_required_report_watchdog_postgres.py tests/test_learning_price_archive_postgres.py tests/test_learning_2.py
+        run: pytest -q tests/test_entry_exit_postgres.py tests/test_superfund_postgres.py tests/test_quality_turnaround_postgres.py tests/test_revision_trade_postgres.py tests/test_safe_database_maintenance.py tests/test_learning_outcome_integrity.py tests/test_learning_signal_coverage_basis.py tests/test_learning_quality_closeout.py tests/test_learning_cost_reference.py tests/test_newsapi_coordination.py tests/test_norway_primary_news.py tests/test_required_report_watchdog_postgres.py tests/test_learning_price_archive_postgres.py tests/test_learning_2.py tests/test_diagnostic_retention.py
       - name: Shared storage round trips and rollback
         env:
           PYTHONPATH: .
@@ -229,7 +229,7 @@ jobs:
           git merge-base "origin/$BASE_REF" HEAD >/dev/null
           git diff --name-only "origin/$BASE_REF"...HEAD > dist/changed_files_all.txt
 
-          grep -E '(\.py$|^render(-learning-shadow)?\.yaml$|^services/learning_quarantine_20261109\.json$)' dist/changed_files_all.txt \
+          grep -E '(\.py$|^render(-learning-shadow|-diagnostic-retention)?\.yaml$|^services/learning_quarantine_20261109\.json$)' dist/changed_files_all.txt \
             | grep -vE '^(tests/|scripts/verify_|\.github/)' \
             > dist/changed_files_delta.txt || true
 

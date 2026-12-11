@@ -13,6 +13,7 @@ except Exception:
 
 from settings_store import load_settings, save_settings
 from notifier import send_pushover_alert
+from services.diagnostic_retention import FX_EVENTS, STREAMS
 
 DEFAULT_ALERT = {
     "pair": "BRL/NOK",
@@ -27,7 +28,7 @@ DEFAULT_ALERT = {
 STATE_KEY = "currency_alert_runtime_v18678a"
 LEGACY_STATE_KEY = "currency_alert_runtime_v18675"
 HEARTBEAT_KEY = "currency_alert_worker_v19220_rc5"
-EVENT_LOG_KEY = "alerts/currency_alert_events_v18678a.jsonl"
+EVENT_LOG_KEY = FX_EVENTS
 MAX_EVENT_ROWS = 250
 _PROCESS_LOCK = threading.Lock()
 _PG_ADVISORY_LOCK_ID = 1871301
@@ -107,7 +108,11 @@ def get_currency_alert_events(limit: int = 100) -> list[dict]:
     if storage is None:
         return []
     try:
-        return list(storage.read_jsonl(EVENT_LOG_KEY, limit=max(1, min(int(limit), MAX_EVENT_ROWS))) or [])
+        now = _now()
+        cutoff = now - STREAMS[EVENT_LOG_KEY]
+        rows = storage.read_jsonl(EVENT_LOG_KEY, limit=max(1, min(int(limit), MAX_EVENT_ROWS))) or []
+        return [row for row in rows if (timestamp := _parse(row.get('timestamp')))
+                and cutoff <= timestamp <= now]
     except Exception:
         return []
 
