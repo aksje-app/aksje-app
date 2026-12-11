@@ -1,5 +1,6 @@
 """Bound the two report run stores without enabling general history retention."""
 
+import json
 import os
 from pathlib import PurePosixPath
 
@@ -182,11 +183,21 @@ def prune(*, storage=None):
                 if report:
                     deleted_reports.add(run_id)
             if deleted_reports:
-                storage._write_shared_rows(cur, {
+                updated_archives = {
                     key: [{**entry, "run_details_retired": True}
                           if entry.get("run_id") in deleted_reports else entry for entry in archive]
                     for key, archive in archives.items()
-                })
+                }
+                mirror_key, source_key = ARCHIVE_KEYS
+                if (storage_references.references_enabled(storage)
+                        and source_key in updated_archives and mirror_key in updated_archives
+                        and json.dumps(updated_archives[source_key], ensure_ascii=False, default=str)
+                        == json.dumps(updated_archives[mirror_key], ensure_ascii=False, default=str)):
+                    # Keep exact shared archives shared after retirement. A
+                    # distinct legacy mirror retains its own complete history.
+                    updated_archives[mirror_key] = storage_references.reference(
+                        source_key, updated_archives[source_key])
+                storage._write_shared_rows(cur, updated_archives)
     finally:
         conn.close()
     return {"state": "COMPLETED", "keep_per_group": KEEP, "removed": removed}
