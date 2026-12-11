@@ -23,4 +23,4 @@ services:
           type: cron
           envVarKey: DATABASE_URL
       - key: COMPACT_HISTORY_SCOPE
-        sync: false
+        value: autonomi_core/learning_reporting/results/
