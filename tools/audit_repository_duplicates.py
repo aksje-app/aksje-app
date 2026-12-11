@@ -1,4 +1,4 @@
-"""Compare legacy array records with their individually stored equivalents on a restore."""
+"""Compare legacy array records with their individually stored equivalents in PostgreSQL."""
 
 import argparse
 from collections import Counter
@@ -136,7 +136,9 @@ def audit(storage, repository):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--isolated-restore', required=True, metavar='KEY_OR_ALL')
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--isolated-restore', metavar='KEY_OR_ALL')
+    target.add_argument('--production-read-only', metavar='KEY')
     parser.add_argument('--max-item-mib', type=int, default=DEFAULT_ITEM_MIB)
     args = parser.parse_args()
     if args.max_item_mib <= 0:
@@ -144,7 +146,8 @@ def main():
     storage = StorageService(mode='postgres', allow_local_fallback=False, initialize_schema=False)
     repositories = [repository_type(storage) for repository_type in REPOSITORIES]
     if args.isolated_restore != 'all':
-        repositories = [repository for repository in repositories if repository.key == args.isolated_restore]
+        key = args.production_read_only or args.isolated_restore
+        repositories = [repository for repository in repositories if repository.key == key]
     if not repositories:
         parser.error('unknown repository key')
     results = audit_all(storage, repositories, max_item_bytes=args.max_item_mib * CHUNK)
