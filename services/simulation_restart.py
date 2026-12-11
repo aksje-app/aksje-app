@@ -147,6 +147,7 @@ def report(period_id, *, storage=None, at=None, verified_bundle=None, families=N
 
 def verify_bundle(bundle, *, families=None):
     """Verify a complete bundle or the named accounts in a read-only projection."""
+    read_projection = families is not None
     families = tuple(CAPITALS) if families is None else tuple(families)
     if not families or not set(families).issubset(CAPITALS):
         raise ValueError('Known restart accounts required for verification')
@@ -155,7 +156,10 @@ def verify_bundle(bundle, *, families=None):
         raise ValueError('Restart preparation integrity failure')
     for family in families:
         doc = bundle['accounts'][family]
-        accounting.verify(doc)
+        if read_projection:
+            accounting.verify(doc, bounded_archive=True)
+        else:
+            accounting.verify(doc)
         opening=doc['account']['opening_document']
         if (doc['family']!=family or doc['opening_sha256']!=bundle['opening_sha256s'][family]
                 or opening['positions']!={} or opening['cash_nok']!=bundle['capitals_nok'][family]
