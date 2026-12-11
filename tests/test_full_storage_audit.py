@@ -21,7 +21,23 @@ def _rows(events):
     return [event for event in events if event['kind'] == 'row']
 
 
-def test_full_audit_covers_every_name_and_jsonl_id_in_primary_key_order(pg):
+@pytest.mark.parametrize('key_collation', ['database_default', 'C', 'en_US'])
+def test_full_audit_covers_every_name_and_jsonl_id_in_primary_key_order(pg, key_collation):
+    if key_collation != 'database_default':
+        from psycopg2 import sql
+        with pg._conn() as conn, conn.cursor() as cur:
+            collation = ('pg_catalog', 'C')
+            if key_collation == 'en_US':
+                cur.execute("SELECT n.nspname,c.collname FROM pg_collation c "
+                            "JOIN pg_namespace n ON n.oid=c.collnamespace "
+                            "WHERE c.collprovider='c' AND c.collencoding IN (-1,pg_char_to_encoding('UTF8')) "
+                            "AND c.collcollate IN ('en_US.UTF-8','en_US.utf8','en_US.UTF8') "
+                            "ORDER BY n.nspname,c.collname LIMIT 1")
+                collation = cur.fetchone()
+                if collation is None:
+                    pytest.skip('This PostgreSQL host has no en_US UTF-8 libc collation')
+            cur.execute(sql.SQL('ALTER TABLE app_kv_store ALTER COLUMN name TYPE text COLLATE {}').format(
+                sql.Identifier(*collation)))
     raw = json.dumps({'private_evidence': 'must-never-appear-æøå-秘密'}, ensure_ascii=False)
     kv = [(f'learning_reporting/history/{i:03}.json', json.dumps({'i': i})) for i in range(139)]
     kv += [('', '{}'), ('Z.json', '{}'), ('Æ.json', raw), ('a.json', raw), ('🧪.json', '[]')]
@@ -37,7 +53,19 @@ def test_full_audit_covers_every_name_and_jsonl_id_in_primary_key_order(pg):
     assert result['hashed_rows'] == result['valid_json_rows'] == result['rows']
     assert result['transaction_read_only'] == 'on'
     assert result['transaction_isolation'] == 'repeatable read'
-    expected_ids = [('app_kv_store', name, None) for name, _ in sorted(kv, key=lambda row: row[0].encode())]
+    # The name primary key follows its PostgreSQL collation, which need not
+    # equal Python/UTF-8 byte order. One unpaged SQL read is an independent
+    # ordering oracle for the small fixture; identity/hash checks below still
+    # compare against every originally inserted row.
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute('SELECT name FROM app_kv_store ORDER BY name')
+        expected_names = [row[0] for row in cur.fetchall()]
+    assert set(expected_names) == {name for name, _ in kv}
+    if key_collation == 'C':
+        assert expected_names == sorted(expected_names, key=lambda name: name.encode())
+    elif key_collation == 'en_US':
+        assert expected_names.index('Æ.json') < expected_names.index('Z.json')
+    expected_ids = [('app_kv_store', name, None) for name in expected_names]
     expected_ids += [('app_jsonl_store', name, row_id) for row_id, name, _ in sorted(
         jsonl, key=lambda row: row[0])]
     assert [(row['table'], row['name'], row['id']) for row in observed] == expected_ids
