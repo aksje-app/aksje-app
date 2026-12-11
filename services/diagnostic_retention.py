@@ -33,9 +33,9 @@ MAX_BATCHES = 18
 ARCHIVE_TTL = timedelta(days=14)
 
 
-def _bound(cur):
+def _bound(cur, *, dry=False):
     cur.execute("SET LOCAL lock_timeout='250ms'")
-    cur.execute("SET LOCAL statement_timeout='3s'")
+    cur.execute("SELECT set_config('statement_timeout', %s, true)", ('12s' if dry else '3s',))
     cur.execute("SET LOCAL idle_in_transaction_session_timeout='5s'")
 
 
@@ -49,18 +49,21 @@ def dry_run(storage, now):
         conn.set_session(readonly=True)
         for key, age in STREAMS.items():
             with conn, conn.cursor() as cur:
-                _bound(cur)
+                _bound(cur, dry=True)
                 cur.execute("""
-                    SELECT count(*) FILTER (WHERE octet_length(payload)<=%s),
-                           coalesce(sum(octet_length(payload)) FILTER (WHERE octet_length(payload)<=%s),0),
-                           min(id) FILTER (WHERE octet_length(payload)<=%s),
-                           max(id) FILTER (WHERE octet_length(payload)<=%s),
-                           count(*) FILTER (WHERE octet_length(payload)>%s)
-                    FROM app_jsonl_store
-                    WHERE name=%s AND created_at COLLATE "C" < %s
-                      AND created_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+[+]00$'
-                      AND pg_input_is_valid(created_at, 'timestamp with time zone')
-                """, (MAX_ROW_BYTES,)*5 + (key, _cutoff(now, age)))
+                    WITH inventory AS MATERIALIZED (
+                        SELECT id,octet_length(payload) AS bytes
+                        FROM app_jsonl_store WHERE name=%s AND created_at COLLATE "C" < %s
+                          AND created_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+[+]00$'
+                          AND pg_input_is_valid(created_at, 'timestamp with time zone')
+                    )
+                    SELECT count(*) FILTER (WHERE bytes<=%s),
+                           coalesce(sum(bytes) FILTER (WHERE bytes<=%s),0),
+                           min(id) FILTER (WHERE bytes<=%s),
+                           max(id) FILTER (WHERE bytes<=%s),
+                           count(*) FILTER (WHERE bytes>%s)
+                    FROM inventory
+                """, (key, _cutoff(now, age)) + (MAX_ROW_BYTES,)*5)
                 rows, size, first, last, oversized = cur.fetchone()
                 totals[key] = dict(rows=rows, logical_bytes=size, first_id=first, last_id=last,
                                    cutoff=_cutoff(now, age), oversized_preserved=oversized)
@@ -140,7 +143,7 @@ def _deduplicate(conn, *, apply, now=None):
     result = {}
     for key, source in DUPLICATES.items():
         with conn, conn.cursor() as cur:
-            _bound(cur)
+            _bound(cur, dry=not apply)
             if apply and not _lock(cur):
                 return result
             # The complete identical history row remains the recoverable source.
