@@ -713,7 +713,7 @@ class StorageService:
         return [rows[ordinal] for ordinal in ordinals]
 
     @staticmethod
-    def _iter_local_json_array(path: Path):
+    def _iter_local_json_array(path: Path, *, strict: bool = False):
         """Decode at most one array element plus a 64 KiB input buffer at a time."""
         decoder = json.JSONDecoder()
         with path.open(encoding="utf-8") as handle:
@@ -739,6 +739,14 @@ class StorageService:
                     fill()
                     buffer = buffer.lstrip()
                 if buffer.startswith("]"):
+                    if strict:
+                        if buffer[1:].strip():
+                            raise ValueError(f"Trailing data after JSON array: {path}")
+                        while not eof:
+                            buffer = ""
+                            fill()
+                            if buffer.strip():
+                                raise ValueError(f"Trailing data after JSON array: {path}")
                     return
                 if not first:
                     if not buffer.startswith(","):
