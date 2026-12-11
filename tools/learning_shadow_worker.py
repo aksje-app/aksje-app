@@ -40,6 +40,19 @@ def weekly():
         result = run(service)
         report = deliver(service)
         observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
+        intake = {}
+        if process_time() < 35:
+            from learning_source_intake import journal_readiness
+            from learning_source_replay import JOURNAL_STATUS, advance_one
+            try:
+                intake = advance_one(service)
+                readiness = journal_readiness(service)
+                previous = service.read_json(JOURNAL_STATUS, {}) or {}
+                if (previous.get('status'), previous.get('source_event_sha256')) != (
+                        readiness['status'], readiness.get('source_event_sha256')):
+                    service.write_json(JOURNAL_STATUS, readiness)
+            except Exception as exc:
+                intake = {'status': type(exc).__name__}
         research = {}
         if process_time() < 55:
             from staged_entry_history_audit import run_once as audit_staging
@@ -57,7 +70,7 @@ def weekly():
                 except Exception as exc:
                     research[name] = type(exc).__name__
         print(json.dumps({'evaluation': result, 'delivery': report.get('state', report.get('status')),
-                          'observations': observations.get('status'), 'research': research}, default=str))
+                          'observations': observations.get('status'), 'research': research, 'intake': intake}, default=str))
 
 
 if __name__ == '__main__':

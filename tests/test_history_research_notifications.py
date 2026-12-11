@@ -257,6 +257,7 @@ def test_notification_job_is_wired_after_real_optimizer(monkeypatch):
     from pathlib import Path
     import resource
     import learning_observation_engine
+    import learning_source_replay
     import learning_weekly_report
     import learning_weekly_runtime
     import portfolio_history_optimizer
@@ -280,6 +281,7 @@ def test_notification_job_is_wired_after_real_optimizer(monkeypatch):
     monkeypatch.setattr(learning_weekly_runtime, 'run', operation('weekly'))
     monkeypatch.setattr(learning_weekly_report, 'deliver', operation('delivery'))
     monkeypatch.setattr(learning_observation_engine, 'run_learning_maintenance', operation('observations'))
+    monkeypatch.setattr(learning_source_replay, 'advance_one', operation('intake'))
     monkeypatch.setattr(staged_entry_history_audit, 'run_once', operation('staging'))
     monkeypatch.setattr(strategy_history_worker, 'run_once', operation('history'))
     monkeypatch.setattr(portfolio_history_optimizer, 'run_once', operation('optimizer'))
@@ -287,7 +289,7 @@ def test_notification_job_is_wired_after_real_optimizer(monkeypatch):
 
     learning_shadow_worker.weekly()
 
-    assert phases == ['weekly', 'delivery', 'observations', 'staging', 'history',
+    assert phases == ['weekly', 'delivery', 'observations', 'intake', 'staging', 'history',
                       'optimizer', 'research_notification']
     scheduler = (Path(__file__).parents[1] / 'scheduled_runner.py').read_text()
     assert 'import run_once as optimize_history' not in scheduler

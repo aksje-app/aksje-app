@@ -86,6 +86,8 @@ def request(period,family,*,actor,approval_ref,at,restore_review,settings,cost_p
     from services import simulation_restart as restart
     storage=storage or get_storage_service();bundle=storage.read_json(restart._key(period))
     restart.verify_bundle(bundle);doc=bundle['accounts'][family]
+    if bundle.get('research_only'):
+        raise ValueError('Research openings cannot request production activation')
     if not actor or not approval_ref:raise ValueError('Named operator and approval reference required')
     from services.production_routing import strategy_settings
     if digest(settings)!=digest(strategy_settings(family,storage=storage,require_stored=True)):raise ValueError('Use the existing configured strategy settings unchanged')
@@ -177,6 +179,8 @@ def activate(grant,*,confirmation,archive_root,certificate,private_key,restore_d
     if prior is not None and prior!=pointer:raise ValueError('Account already bound to another period; no implicit switch')
     def mutation(bundle):
         restart.verify_bundle(bundle)
+        if bundle.get('research_only'):
+            raise ValueError('Research openings cannot be activated in production')
         if family in bundle.get('production_controls',{}):
             if bundle['production_controls'][family]['grant']!=grant:raise ValueError('Different activation already exists')
             _check_record(bundle,family);return bundle

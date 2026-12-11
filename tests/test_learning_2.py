@@ -342,3 +342,150 @@ def test_strict_replay_timestamp_check_preserves_historical_reader():
     assert validate(frame).hour == 12
     with pytest.raises(ValueError, match='Future or undated'):
         validate(frame, strict=True)
+
+
+def test_research_opening_can_precede_a_new_draft_but_cannot_activate(storage, sealed, monkeypatch):
+    from autonomous_portfolio import AutonomousParameters
+    from services import restart_trading as trading, production_restart as control
+    from test_restart_trading import candidate, evidence, trading_week_start
+
+    monkeypatch.setenv('APP_ENVIRONMENT', 'test')
+    draft = prepare(storage, sealed)
+    start = datetime.fromisoformat(draft['start_at'])
+    historical = trading_week_start(start - timedelta(days=180))
+    assert historical < start
+    stamp = historical.isoformat()
+    opening = trading.learning_replay_opening(draft, stamp)
+    assert opening['start_at'] == stamp and opening['research_only']
+    assert opening['source_preparation_sha256'] == draft['preparation_sha256']
+    assert storage.read_json('simulation_restarts/' + draft['period_id'] + '/bundle.json') == draft
+    result = trading.replay_autonomy_sessions(opening, [
+        {'decision_at': stamp, 'session': stamp[:10], 'quotes': evidence(stamp),
+         'candidates': [candidate(stamp)], 'liquidity_shares': {'TEST': 100000}}],
+        asdict(AutonomousParameters()))
+    assert len(result) == 1
+    storage.write_json('simulation_restarts/' + draft['period_id'] + '/bundle.json', opening)
+    with pytest.raises(ValueError, match='Research openings cannot request production activation'):
+        control.request(draft['period_id'], 'autonomy', actor='test', approval_ref='test', at=stamp,
+                        restore_review={}, settings={}, cost_policy={}, storage=storage)
+
+
+@pytest.mark.parametrize('backend', ['local', 'pg'])
+def test_source_worker_checkpoints_folds_and_waits_for_every_frozen_forward_day(tmp_path, monkeypatch, backend, request):
+    from autonomous_portfolio import AutonomousParameters
+    import learning_source_intake as intake
+    import learning_source_replay as replay
+    from learning_weekly_runtime import INPUTS
+    monkeypatch.setenv('APP_RUNTIME_ROOT', str(tmp_path))
+    service = (request.getfixturevalue('pg') if backend == 'pg'
+               else StorageService(tmp_path, mode='local', database_url=''))
+    config = asdict(AutonomousParameters())
+    profile = (config, 'strategy')
+    monkeypatch.setattr(replay, 'production_profile', lambda _: profile)
+    monkeypatch.setattr(intake, 'production_profile', lambda _: profile)
+    monkeypatch.setattr(replay, 'MIN_SESSIONS', 2)
+    monkeypatch.setattr(intake, 'MIN_SESSIONS', 2)
+    monkeypatch.setattr(intake, 'validate_sessions', lambda *a, **kw: None)
+    monkeypatch.setattr('services.restart_trading.learning_replay_opening', lambda *a: None)
+
+    historical = rows(6)
+    for row in historical:
+        row['cycles'] = [{'venues': {'TEST': 'USA'}}]
+    packet = {'strategy_id': 'strategy', 'config_sha256': checksum(config), 'sessions': historical,
+              'expected_sessions': [row['session'] for row in historical]}
+    monkeypatch.setattr(intake, 'market_dates', lambda *a: packet['expected_sessions'])
+    identifier = intake.stage_history(service, packet, {'draft': 'fixture'}, now=NOW)
+    assert intake.stage_history(service, packet, {'draft': 'fixture'}, now=NOW) == identifier
+
+    calls = []
+    def paired(packet, draft, parameter, config, **kwargs):
+        calls.append((packet['expected_sessions'], kwargs['sensitivity']))
+        return packet['sessions'], packet['sessions'] if kwargs['sensitivity'] else []
+    monkeypatch.setattr(replay, 'build_pairs', paired)
+
+    name = next(iter(PARAMETERS))
+    persisted = lambda: service.read_json(INPUTS, {}) or {}
+    # The active pointer may still refer to a completed older deployment.
+    service.write_json(INPUTS, {name: 'old.json'})
+    service.write_json('old.json', {'strategy_id': 'prior', 'config_sha256': 'prior'})
+    assert replay.advance_one(service, now=NOW)['folds'] == 1
+    assert replay.advance_one(service, now=NOW)['folds'] == 2
+    assert replay.advance_one(service, now=NOW)['status'] == 'EVIDENCE_PUBLISHED'
+    key = persisted()[name]
+    assert len(calls) == 3 and key != 'old.json'
+    assert len(service.read_json(key)['rows']) == 6
+    service.write_json(STATE, {'latest': {'rows': {name: {'status': 'KLAR FOR SKYGGESTEST', 'evidence_key': key,
+                                                         'tested_at': NOW.isoformat()}}}})
+    forward = ['2026-12-14', '2026-12-15']
+    monkeypatch.setattr(replay, 'forward_calendar', lambda markets, frozen: forward)
+    monkeypatch.setattr(intake, 'verify_forward_journal',
+                        lambda *args: {'period_id': 'fixture', 'events': [{'sequence': 4, 'sha256': 'fixture'}]})
+    def forward_row(day):
+        return {**historical[0], 'session': day, 'observed_at': day + 'T10:00:00+00:00'}
+    scan = NOW + timedelta(days=8)
+    late = intake.stage_forward(service, forward_row(forward[1]), now=scan)
+    assert intake.stage_forward(service, forward_row(forward[1]), now=scan) == late
+    # Keep other parameters already examined while this one waits for its first day.
+    service.write_json(INPUTS, {parameter: key for parameter in PARAMETERS})
+    status = replay.advance_one(service, now=scan)
+    assert status['waiting'][name] == {'received': 1, 'next_missing': forward[0]}
+    assert len(calls) == 3
+    intake.stage_forward(service, forward_row(forward[0]), now=scan)
+    assert replay.advance_one(service, now=scan)['phase'] == 'shadow'
+    shadow = service.read_json(persisted()[name])
+    assert shadow['history_key'] == key and shadow['shadow_frozen_at'] == NOW.isoformat()
+    assert calls[-1] == (forward, False)
+    assert service.read_json('autonomous_portfolio/parameters.json', None) is None
+
+
+def test_forward_source_requires_exact_journal_inputs_and_complete_run_sequence(monkeypatch):
+    from services import production_restart
+    from services.economic_opening import digest
+    from learning_source_intake import verify_forward_journal
+    config = {'maximum_position_pct': 3.0}
+    stamp = '2026-12-09T10:00:00+00:00'
+    quote = {'price': 100, 'observed_at': stamp}
+    candidate = {'ticker': 'TEST', 'investment_score': 87}
+    request = {'at': stamp, 'settings': config, 'evidence': {'TEST': quote}, 'strategy_input': [candidate]}
+    payload = {'at': stamp, 'request': request, 'request_sha256': digest(request),
+               'result': {'execution_integrity': {'ok': True}}}
+    events = [{'kind': 'STRATEGY_RUN', 'payload': payload, 'sequence': 4, 'hash': 'journal-hash'}]
+    journal = {'period_id': 'active', 'accounts': {'autonomy': {'events': events}}}
+    monkeypatch.setattr(production_restart, 'selected', lambda *args, **kwargs: {'bundle': journal})
+    cycle = {'decision_at': stamp, 'quotes': {'TEST': {**quote, 'adjustment': 'raw'}},
+             'candidates': [{**candidate, 'decision_input_at': stamp}]}
+    row = {'session': '2026-12-09', 'cycles': [cycle]}
+    assert verify_forward_journal(None, row, config)['events'] == [{'sequence': 4, 'sha256': 'journal-hash'}]
+    with pytest.raises(ValueError, match='ikke alle'):
+        verify_forward_journal(None, {**row, 'cycles': []}, config)
+    cycle['quotes']['TEST']['price'] = 101
+    with pytest.raises(ValueError, match='avviker'):
+        verify_forward_journal(None, row, config)
+
+
+def test_compact_forward_document_restores_exact_immutable_journal_input(monkeypatch):
+    from services import restart_payload_archive
+    from services.economic_opening import digest
+    from learning_source_intake import _forward_document, restore_forward_cycles
+
+    timestamp = '2026-12-09T10:00:00+00:00'
+    candidate = {'ticker': 'TEST', 'investment_score': 87}
+    request = {'evidence': {'TEST': {'price': 100}}, 'strategy_input': [candidate]}
+    payload = {'request': request}
+    event = {'sequence': 4, 'previous_hash': 'previous', 'kind': 'STRATEGY_RUN', 'payload': payload}
+    fingerprint = 'a' * 64
+    ref = {'__restart_payload__': 'SHA256_JSON_V1',
+           'key': f'simulation_restarts/active/payloads/{fingerprint}.json',
+           'sha256': fingerprint, 'uncompressed_bytes': 300}
+    journal = {'period_id': 'active', 'events': [{'sequence': 4, 'previous_hash': 'previous',
+                                                 'payload': ref, 'sha256': digest(event)}]}
+    row = {'session': '2026-12-09', 'cycles': [{'decision_at': timestamp,
+            'candidates': [{**candidate, 'decision_input_at': timestamp}],
+            'quotes': {'TEST': {'price': 100, 'adjustment': 'raw'}}}]}
+    stored = _forward_document(row, journal)
+    assert 'candidates' not in stored['cycles'][0] and 'quotes' not in stored['cycles'][0]
+    monkeypatch.setattr(restart_payload_archive, 'make_loader', lambda *a, **kw: lambda reference: payload)
+    assert restore_forward_cycles(None, stored)['cycles'] == row['cycles']
+    request['evidence']['TEST']['price'] = 102
+    with pytest.raises(ValueError, match='avviker'):
+        restore_forward_cycles(None, stored)

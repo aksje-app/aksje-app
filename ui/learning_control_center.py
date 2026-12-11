@@ -98,6 +98,20 @@ def render_learning_control_center(namespace='learning', *, service=None):
                             st.rerun()
                         except (ValueError, PermissionError, RuntimeError) as exc:
                             st.error(str(exc))
+    from learning_source_replay import JOURNAL_STATUS, SUMMARY
+    intake = service.read_json(SUMMARY, {}) or {}
+    journal = service.read_json(JOURNAL_STATUS, {}) or {}
+    if intake or journal:
+        with st.expander('Kildegrunnlag og løpende skyggetesting'):
+            if journal.get('last_decision_at'):
+                st.caption(f'Siste journalførte beslutning {journal["last_decision_at"]}')
+            if intake.get('parameter'):
+                st.caption(f'{intake["parameter"]} · {intake["status"]}')
+            for name, pending in intake.get('waiting', {}).items():
+                st.write(f'{PARAMETERS[name].label} · {pending["received"]} av 40 økter · '
+                         f'Neste manglende handelsdag {pending["next_missing"]}')
+            for batch, reason in intake.get('blocked', {}).items():
+                st.write(f'{batch} · {reason}')
     with st.expander('Parametere som trenger nye datakilder'):
         for label, missing in UPSTREAM.values():
             st.write(f'{label} · {missing}.')

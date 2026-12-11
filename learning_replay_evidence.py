@@ -89,11 +89,12 @@ def validate_sessions(sessions, *, now, after=None):
 def _replay_days(draft, rows, settings):
     from itertools import accumulate
     from math import prod
-    from services.restart_trading import replay_autonomy_sessions
+    from services.restart_trading import learning_replay_opening, replay_autonomy_sessions
 
     cycles = [{**cycle, 'session': f'{row["session"]}-{i}'} for row in rows
               for i, cycle in enumerate(row['cycles'])]
-    points = replay_autonomy_sessions(draft, cycles, settings)
+    opening = learning_replay_opening(draft, cycles[0]['decision_at'])
+    points = replay_autonomy_sessions(opening, cycles, settings)
     boundaries = [0, *accumulate(len(row['cycles']) for row in rows)]
     result = []
     for start, end in zip(boundaries, boundaries[1:]):
@@ -106,7 +107,7 @@ def _replay_days(draft, rows, settings):
     return result
 
 
-def build_pairs(packet, draft, parameter, config, *, strategy_id, now, after=None):
+def build_pairs(packet, draft, parameter, config, *, strategy_id, now, after=None, sensitivity=True):
     from learning_runtime import validate
 
     if packet['strategy_id'] != strategy_id or packet['config_sha256'] != checksum(config):
@@ -125,16 +126,19 @@ def build_pairs(packet, draft, parameter, config, *, strategy_id, now, after=Non
     values = PARAMETERS[parameter].candidates(config[parameter])
     if len(values) != 2:
         raise ValueError('To tillatte verdier kreves for sensitivitetsanalyse')
-    paired, sensitivity = [], []
+    paired, neighbors = [], []
     for offset in range(0, len(sessions), MIN_SESSIONS):
         rows = sessions[offset:offset + MIN_SESSIONS]
-        arms = [_replay_days(draft, rows, settings) for settings in
-                (config, {**config, parameter: values[0]}, {**config, parameter: values[1]})]
-        for row, champion, challenger, neighbor in zip(rows, *arms):
+        champion_rows = _replay_days(draft, rows, config)
+        challenger_rows = _replay_days(draft, rows, {**config, parameter: values[0]})
+        neighbor_rows = (_replay_days(draft, rows, {**config, parameter: values[1]})
+                         if sensitivity else [None] * len(rows))
+        for row, champion, challenger, neighbor in zip(rows, champion_rows, challenger_rows, neighbor_rows):
             common = {key: row[key] for key in ('session', 'observed_at', 'decision_at', 'closed_at',
                                                'regime', 'source_refs')}
             common.update(contract=CONTRACT, strategy_id=strategy_id, config_sha256=checksum(config),
                           champion=champion)
             paired.append(dict(common, challenger=challenger))
-            sensitivity.append(dict(common, challenger=neighbor))
-    return paired, sensitivity
+            if neighbor is not None:
+                neighbors.append(dict(common, challenger=neighbor))
+    return paired, neighbors

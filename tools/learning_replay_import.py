@@ -88,7 +88,7 @@ def main():
             raise ValueError('Skyggedata må være observert etter historisk evaluering')
     verify_sources(sessions, args.sources)
     rows, sensitivity = build_pairs(packet, draft, args.parameter, config, strategy_id=strategy,
-                                   now=now, after=after)
+                                   now=now, after=after, sensitivity=args.phase == 'history')
     if args.phase == 'history':
         receipt = {'contract': CONTRACT, 'parameter': args.parameter, 'strategy_id': strategy,
                    'config_sha256': checksum(config), 'values': PARAMETERS[args.parameter].candidates(config[args.parameter]),

@@ -89,6 +89,14 @@ def dataset_key(data):
 
 
 def register_evidence(service, parameter, receipt, *, expected=None):
+    with worker_lock(service) as acquired:
+        if not acquired:
+            raise RuntimeError('Arbeideren er aktiv. Prøv publisering etter kjøringen.')
+        return register_evidence_locked(service, parameter, receipt, expected=expected)
+
+
+def register_evidence_locked(service, parameter, receipt, *, expected=None):
+    """Publish a compact receipt under the caller's learning lock."""
     key = dataset_key(receipt)
     def update(index):
         index = index or {}
@@ -101,26 +109,22 @@ def register_evidence(service, parameter, receipt, *, expected=None):
     size = len(json.dumps(receipt, ensure_ascii=False).encode())
     if parameter not in PARAMETERS or size > 2 * 1024**2:
         raise ValueError('Ugyldig eller for stort evidensdokument')
-    with worker_lock(service) as acquired:
-        if not acquired:
-            raise RuntimeError('Arbeideren er aktiv. Prøv publisering etter kjøringen.')
-        if service.using_postgres():
-            connection = service._conn()
-            try:
-                with connection.cursor() as cursor:
-                    cursor.execute("SET LOCAL statement_timeout = '3s'")
-                    cursor.execute('SELECT coalesce(sum(octet_length(payload)), 0) FROM app_kv_store WHERE name LIKE %s',
-                                   (ROOT + 'evidence/%',))
-                    if cursor.fetchone()[0] + size > MAX_EVIDENCE_BYTES:
-                        raise ValueError('Evidensarkivet nådde lagringsbudsjettet')
-            finally:
-                connection.close()
-            service.write_json_documents({}, immutable={key: receipt}, mutate={INPUTS: update})
-        else:
-            service.write_json_immutable(key, receipt)
-            service.mutate_json(INPUTS, update, default={})
+    if service.using_postgres():
+        connection = service._conn()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '3s'")
+                cursor.execute('SELECT coalesce(sum(octet_length(payload)), 0) FROM app_kv_store WHERE name LIKE %s',
+                               (ROOT + 'evidence/%',))
+                if cursor.fetchone()[0] + size > MAX_EVIDENCE_BYTES:
+                    raise ValueError('Evidensarkivet nådde lagringsbudsjettet')
+        finally:
+            connection.close()
+        service.write_json_documents({}, immutable={key: receipt}, mutate={INPUTS: update})
+    else:
+        service.write_json_immutable(key, receipt)
+        service.mutate_json(INPUTS, update, default={})
     return key
-
 
 def assess(parameter, config, strategy_id, key, receipt, now, *, history=None):
     spec = PARAMETERS[parameter]
@@ -145,6 +149,10 @@ def assess(parameter, config, strategy_id, key, receipt, now, *, history=None):
                 or history.get('strategy_id') != strategy_id):
             return {**result, 'status': 'MANGLER DATAGRUNNLAG',
                     'reason': 'Historisk bevisreferanse kan ikke verifiseres.'}
+        shadow_start = receipt.get('shadow_frozen_at')
+        if shadow_start and any(at(row['observed_at']) <= at(shadow_start) for row in receipt['shadow_rows']):
+            return {**result, 'status': 'MANGLER DATAGRUNNLAG',
+                    'reason': 'Skyggeøktene ble observert før fremoverplanen ble låst.'}
         raw_rows = [*history['rows'], *receipt['shadow_rows']]
     else:
         history = receipt

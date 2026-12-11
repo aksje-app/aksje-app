@@ -426,6 +426,28 @@ def super_portfolio(*,period_id,run_id,at,evidence,config,pipeline,rebalance_pol
                operation=operation,strategy_input=dict(pipeline=pipeline,rebalance_policy=rebalance_policy),account_ref=account_ref,storage=storage,routing_input=routing_input)
 
 
+def learning_replay_opening(bundle, first_decision):
+    """Re-anchor a verified cash-only draft for historical research in memory."""
+    restart.verify_bundle(bundle)
+    if bundle.get('production_controls') or any(doc['status'] != 'DRAFT' for doc in bundle['accounts'].values()):
+        raise ValueError('Learning replay requires an unused draft')
+    if stamp(bundle['start_at']) <= stamp(first_decision):
+        return bundle
+    builder = restart._Drafts()
+    accounts = {}
+    for family, doc in bundle['accounts'].items():
+        opening = {**doc['account']['opening_document'], 'at': first_decision,
+                   'source_ref': f'LEARNING_REPLAY_CASH_MODEL:{doc["opening_sha256"]}'}
+        accounts[family] = ledger.prepare(family, opening, prepared_by='LEARNING_REPLAY', storage=builder)
+    copy = {**bundle, 'start_at': first_decision, 'accounts': accounts,
+            'research_only': True, 'source_preparation_sha256': bundle['preparation_sha256'],
+            'opening_sha256s': {family: doc['opening_sha256'] for family, doc in accounts.items()}}
+    copy['preparation_sha256'] = digest({key: value for key, value in copy.items()
+                                         if key not in {'accounts', 'preparation_sha256', 'production_controls'}})
+    restart.verify_bundle(copy)
+    return copy
+
+
 def replay_autonomy_sessions(bundle, sessions, parameters):
     """Run consecutive frozen sessions against a verified draft, entirely in memory."""
     from services.production_restart import permission
