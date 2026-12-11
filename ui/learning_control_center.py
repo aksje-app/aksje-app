@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 
 from learning_parameter_registry import PARAMETERS, UPSTREAM
-from learning_weekly_runtime import ROOT, STATE, production_profile, request_manual, scheduled_slot
+from learning_weekly_runtime import ROOT, STATE, production_profile, request_manual, scheduled_slot, shadow_mode
 
 
 def render_learning_control_center(namespace='learning', *, service=None):
@@ -15,6 +15,9 @@ def render_learning_control_center(namespace='learning', *, service=None):
 
     service = service or get_storage_service()
     st.subheader('Learning 2.0')
+    shadow = shadow_mode()
+    if shadow:
+        st.caption('Shadow Mode · observasjon og evaluering · parameteraktivering sperret')
     state = service.read_json(STATE, {}) or {}
     job, latest = state.get('job') or {}, state.get('latest') or {}
     results = latest.get('rows') or {}
@@ -92,12 +95,27 @@ def render_learning_control_center(namespace='learning', *, service=None):
                 confirmed = st.checkbox(f'Bekreft {row["before"]} → {row["after"]}', key=f'{namespace}_{name}_confirm')
                 actions = [('Godkjenn', 'APPROVE'), ('Avvis', 'REJECT'), ('Utsett', 'DEFER')]
                 for label, action in actions:
+                    if action == 'APPROVE' and shadow:
+                        continue
                     if st.button(label, key=f'{namespace}_{name}_{action}', disabled=action == 'APPROVE' and not confirmed):
                         try:
                             decide_learning_evidence(name, row['evidence_key'], action, actor=actor, confirmed=confirmed)
                             st.rerun()
                         except (ValueError, PermissionError, RuntimeError) as exc:
                             st.error(str(exc))
+    from learning_prospective import STATUS as PROSPECTIVE
+    collection = service.read_json(PROSPECTIVE, {}) or {}
+    if shadow or collection:
+        with st.expander('Prospektiv innsamling'):
+            st.write(f'{collection.get("observed", 0)} observerte dager · '
+                     f'{collection.get("gaps", 0)} ufullstendige dager · {collection.get("bytes", 0)} byte')
+            if collection.get('started_at'):
+                st.caption(f'Innsamling startet {collection["started_at"]} · Neste dato {collection["next_day"]}')
+            for reason in (collection.get('last') or {}).get('issues', []):
+                st.write(reason.replace('_', ' ').capitalize())
+            if collection.get('last_status'):
+                st.warning(collection['last_status']['status'].replace('_', ' ').capitalize())
+            st.caption('Gjennomgått kildekvalifisering og låst validering rapporteres separat.')
     from learning_source_intake import QUEUE_STATUS
     from learning_source_replay import JOURNAL_STATUS, SUMMARY
     intake = service.read_json(SUMMARY, {}) or {}

@@ -229,7 +229,7 @@ jobs:
           git merge-base "origin/$BASE_REF" HEAD >/dev/null
           git diff --name-only "origin/$BASE_REF"...HEAD > dist/changed_files_all.txt
 
-          grep -E '(\.py$|^render\.yaml$|^services/learning_quarantine_20261109\.json$)' dist/changed_files_all.txt \
+          grep -E '(\.py$|^render(-learning-shadow)?\.yaml$|^services/learning_quarantine_20261109\.json$)' dist/changed_files_all.txt \
             | grep -vE '^(tests/|scripts/verify_|\.github/)' \
             > dist/changed_files_delta.txt || true
 

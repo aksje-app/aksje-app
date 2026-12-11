@@ -19,6 +19,11 @@ CATCHUP = timedelta(days=3)
 MAX_EVIDENCE_BYTES = 32 * 1024**2
 
 
+def shadow_mode():
+    """Unrecognized or missing configuration keeps parameter activation disabled."""
+    return os.getenv('LEARNING_2_MODE', 'shadow').strip().lower() != 'governed'
+
+
 def scheduled_slot(now):
     local = now.astimezone(OSLO)
     sunday = local.date() - timedelta(days=(local.weekday() + 1) % 7)

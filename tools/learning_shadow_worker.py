@@ -29,6 +29,7 @@ def weekly():
     from datetime import datetime, timezone
     resource.setrlimit(resource.RLIMIT_AS, (1280 * 1024**2, 1280 * 1024**2))
     resource.setrlimit(resource.RLIMIT_CPU, (100, 105))
+    from learning_prospective import advance as collect_day
     from learning_weekly_runtime import run, worker_lock
     from learning_weekly_report import deliver
     from learning_observation_engine import run_learning_maintenance
@@ -40,6 +41,12 @@ def weekly():
             return
         result = run(service)
         report = deliver(service)
+        collection = {}
+        if process_time() < 35:
+            try:
+                collection = collect_day(service, now=datetime.now(timezone.utc))
+            except Exception as exc:
+                collection = {'status': type(exc).__name__}
         observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
         intake = {}
         if process_time() < 35:
@@ -74,7 +81,7 @@ def weekly():
                 except Exception as exc:
                     research[name] = type(exc).__name__
         print(json.dumps({'evaluation': result, 'delivery': report.get('state', report.get('status')),
-                          'observations': observations.get('status'), 'research': research, 'intake': intake}, default=str))
+                          'observations': observations.get('status'), 'research': research, 'intake': intake, 'collection': collection}, default=str))
 
 
 if __name__ == '__main__':

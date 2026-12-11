@@ -215,6 +215,7 @@ def test_governance_has_no_automatic_mutation_and_old_endpoint_cannot_bypass(tmp
            'reason': 'Kvalifisert test', 'evidence_key': key}
     service.write_json(STATE, {'latest': {'rows': {'maximum_position_pct': row}}})
     decide = governance.decide_learning_evidence
+    monkeypatch.setenv('LEARNING_2_MODE', 'governed')
     with pytest.raises(PermissionError):
         decide('maximum_position_pct', row['evidence_key'], 'APPROVE', actor='operator')
     unbound = {**receipt, 'shadow_rows': receipt['shadow_rows'][1:]}
@@ -230,6 +231,10 @@ def test_governance_has_no_automatic_mutation_and_old_endpoint_cannot_bypass(tmp
     assert service.read_json(governance.KEY)['maximum_position_pct'] == 3.0
     with pytest.raises(ValueError):
         governance.decide(record['proposal_id'], 'APPROVE', actor='operator', confirmed=True)
+    monkeypatch.delenv('LEARNING_2_MODE')
+    with pytest.raises(PermissionError, match='Shadow Mode'):
+        decide('maximum_position_pct', row['evidence_key'], 'APPROVE', actor='operator', confirmed=True)
+    monkeypatch.setenv('LEARNING_2_MODE', 'governed')
     decide('maximum_position_pct', row['evidence_key'], 'APPROVE', actor='operator', confirmed=True)
     updated = service.read_json(governance.KEY)
     assert updated['maximum_position_pct'] == 2.75
@@ -604,3 +609,84 @@ def test_reviewed_source_envelope_covers_supplement_and_source_roles(tmp_path):
     supplement['cycles'][0]['liquidity_shares']['TEST'] += 1
     with pytest.raises(ValueError, match='avviker fra manifestet'):
         verify_sources([supplement], tmp_path, supplemental=True, production_intake=True)
+
+
+@pytest.mark.parametrize('backend', ['local', 'postgres'])
+def test_prospective_days_keep_authoritative_references_and_are_not_admitted(tmp_path, monkeypatch, request, backend):
+    from learning_prospective import PREFIX, STATUS, advance
+    from learning_source_intake import active_campaign
+    from services import production_restart
+    from services.economic_opening import digest
+
+    service = request.getfixturevalue('pg') if backend == 'postgres' else StorageService(
+        tmp_path, mode='local', database_url='')
+    stamp = '2026-12-14T10:00:00+00:00'
+    execution = {'at': stamp, 'run_id': 'ordinary', 'settings': {'minimum_investment_score': 73.0},
+                 'evidence': {'TEST': {'price': 100}},
+                 'strategy_input': [{'ticker': 'TEST', 'investment_score': 87}]}
+    events = [
+        {'kind': 'FILL', 'hash': 'fill', 'sequence': 1, 'payload': {'at': stamp}},
+        {'kind': 'STRATEGY_RUN', 'hash': 'run', 'sequence': 2, 'payload': {'at': stamp, 'request': execution,
+            'request_sha256': digest(execution), 'result': {'execution_integrity': {'ok': True}, 'decisions': []}}},
+    ]
+    chosen = {'pointer': {'period_id': 'period'}, 'bundle': {'period_id': 'period',
+              'accounts': {'autonomy': {'events': events}}}}
+    calls = []
+    def selected(*args, **kwargs):
+        calls.append(kwargs)
+        return chosen
+    monkeypatch.setattr(production_restart, 'selected', selected)
+    assert advance(service, now=NOW)['status'] == 'COLLECTION_STARTED'
+    assert advance(service, now=NOW + timedelta(days=1))['status'] == 'WAITING_FOR_CLOSED_DAY'
+    assert advance(service, now=NOW + timedelta(days=2))['status'] == 'DAY_RECORDED'
+    assert advance(service, now=NOW + timedelta(days=2))['status'] == 'WAITING_FOR_CLOSED_DAY'
+    assert len(calls) == 1 and calls[0]['require_running'] is False
+    row = service.read_json(PREFIX + '2026-12-14.json')
+    assert row['quality'] == 'OBSERVERT'
+    assert row['runs'][0]['request_sha256'] == digest(execution)
+    assert row['runs'][0]['preparation_key'].startswith('autonomous_portfolio/nok_preparation/')
+    assert row['outcome_events'][0]['sha256'] == 'fill'
+    assert 'MANGLER_UAVHENGIG_UNIVERSDEKNING' in row['issues']
+    assert service.read_json(STATUS)['days'] == 1
+    assert active_campaign(service) is None
+
+
+def test_prospective_collector_preserves_expired_day_without_selecting_later_input(tmp_path, monkeypatch):
+    from learning_prospective import PREFIX, STATUS, advance
+    from services import production_restart
+    service = StorageService(tmp_path, mode='local', database_url='')
+    assert advance(service, now=NOW)['status'] == 'COLLECTION_STARTED'
+    monkeypatch.setattr(production_restart, 'selected', lambda *a, **kw: pytest.fail('Expired day must not scan journal'))
+    result = advance(service, now=NOW + timedelta(days=16))
+    assert result['quality'] == 'UFULLSTENDIG'
+    assert service.read_json(PREFIX + '2026-12-14.json')['issues'] == ['UTLØPT_INNSAMLINGSFRIST']
+    assert service.read_json(STATUS)['next_day'] == '2026-12-15'
+
+
+def test_shadow_preflight_requires_verified_production_route(tmp_path, monkeypatch):
+    import learning_worker_scheduler as worker
+    from services import production_restart, storage_service
+
+    monkeypatch.setenv('APP_ENVIRONMENT', 'production')
+    monkeypatch.setenv('LEARNING_2_MODE', 'governed')
+    with pytest.raises(ValueError, match='aktiv Shadow Mode'):
+        worker.preflight()
+    monkeypatch.setenv('LEARNING_2_MODE', 'shadow')
+    monkeypatch.delenv('NOK_APPROVAL_CERTIFICATE', raising=False)
+    with pytest.raises(ValueError, match='NOK_APPROVAL_CERTIFICATE'):
+        worker.preflight()
+    for key in ('DATABASE_URL', 'NOK_DEPLOYMENT_ID', 'NOK_APPROVAL_CERTIFICATE',
+                'NOK_APPROVAL_CERT_SHA256', 'PUSHOVER_APP_TOKEN', 'PUSHOVER_USER_KEY', 'REPORT_PUBLIC_BASE_URL'):
+        monkeypatch.setenv(key, 'fixture')
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(storage_service, 'get_storage_service', lambda: service)
+    with pytest.raises(ValueError, match='PostgreSQL'):
+        worker.preflight()
+    monkeypatch.setattr(service, 'using_postgres', lambda: True)
+    monkeypatch.setattr(service, 'allow_local_fallback', False)
+    monkeypatch.setattr(production_restart, 'selected', lambda *a, **kw: None)
+    with pytest.raises(ValueError, match='autoritativ'):
+        worker.preflight()
+    bundle = {'accounts': {'autonomy': {'events': [{}]}}}
+    monkeypatch.setattr(production_restart, 'selected', lambda *a, **kw: {'bundle': bundle})
+    assert worker.preflight() == {'status': 'READY', 'mode': 'SHADOW', 'journal_events': 1}

@@ -304,10 +304,12 @@ def decide_learning_evidence(parameter, evidence_key, decision, *, actor, confir
     from learning_parameter_registry import PARAMETERS
     from learning_source_intake import active_campaign
     from learning_source_replay import journal_shadow_matches
-    from learning_weekly_runtime import INPUTS, STATE, dataset_key, production_profile, worker_lock
+    from learning_weekly_runtime import INPUTS, STATE, dataset_key, production_profile, shadow_mode, worker_lock
 
     if not actor or decision not in {'APPROVE', 'REJECT', 'DEFER'}:
         raise PermissionError('Krever brukeridentitet og gyldig beslutning')
+    if decision == 'APPROVE' and shadow_mode():
+        raise PermissionError('Shadow Mode sperrer aktivering av Learning 2.0-parametere')
     if decision == 'APPROVE' and not confirmed:
         raise PermissionError('Bekreft den konkrete endringen før lagring')
     service = _storage()
