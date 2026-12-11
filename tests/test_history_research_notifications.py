@@ -252,10 +252,46 @@ def test_oslo_clock_summary_backlog_and_stale_data_are_explicit():
         assert sender.call_args.args[0].startswith('Testingen har ikke meldt ny fremdrift de siste 8 timene.')
 
 
-def test_notification_job_is_wired_after_real_optimizer():
+def test_notification_job_is_wired_after_real_optimizer(monkeypatch):
+    from contextlib import nullcontext
     from pathlib import Path
-    code = Path('scheduled_runner.py').read_text()
-    assert code.index('state["portfolio_historical_optimization"] = optimize_history()') < code.index('state["historical_research_notifications"] = notify_history()')
+    import resource
+    import learning_observation_engine
+    import learning_weekly_report
+    import learning_weekly_runtime
+    import portfolio_history_optimizer
+    from services import storage_service
+    import staged_entry_history_audit
+    import strategy_history_worker
+    from tools import learning_shadow_worker
+
+    phases = []
+    def operation(name):
+        def record(*args, **kwargs):
+            phases.append(name)
+            return {'status': 'COMPLETED'}
+        return record
+
+    monkeypatch.setenv('LEARNING_WORKER_PHASE_LOG_ONLY', '0')
+    monkeypatch.setattr(resource, 'setrlimit', lambda *args: None)
+    monkeypatch.setattr(learning_shadow_worker, 'process_time', lambda: 0)
+    monkeypatch.setattr(storage_service, 'get_storage_service', object)
+    monkeypatch.setattr(learning_weekly_runtime, 'worker_lock', lambda service: nullcontext(True))
+    monkeypatch.setattr(learning_weekly_runtime, 'run', operation('weekly'))
+    monkeypatch.setattr(learning_weekly_report, 'deliver', operation('delivery'))
+    monkeypatch.setattr(learning_observation_engine, 'run_learning_maintenance', operation('observations'))
+    monkeypatch.setattr(staged_entry_history_audit, 'run_once', operation('staging'))
+    monkeypatch.setattr(strategy_history_worker, 'run_once', operation('history'))
+    monkeypatch.setattr(portfolio_history_optimizer, 'run_once', operation('optimizer'))
+    monkeypatch.setattr(report, 'run_once', operation('research_notification'))
+
+    learning_shadow_worker.weekly()
+
+    assert phases == ['weekly', 'delivery', 'observations', 'staging', 'history',
+                      'optimizer', 'research_notification']
+    scheduler = (Path(__file__).parents[1] / 'scheduled_runner.py').read_text()
+    assert 'import run_once as optimize_history' not in scheduler
+    assert 'import run_once as notify_history' not in scheduler
 
 
 def test_delivered_final_result_is_silent_until_the_results_or_cohort_change():
