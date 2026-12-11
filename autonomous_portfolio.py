@@ -2543,14 +2543,6 @@ def run_autonomous_cycle(
 
     emit_progress(6, progress_total, "Kjøps- og læringsbeslutninger er ferdige")
 
-    if simulation is None:
-        try:
-            from learning_runtime import capture_autonomy
-            capture_autonomy([candidate_map.get(str(c.get("ticker") or "").upper(), c) for c in candidates], parameters=asdict(params), run_id=run_id,
-                             portfolio_before=starting_portfolio)
-        except Exception as exc:
-            _append_audit("EXPERIMENT_CAPTURE_FAILED", {"run_id": run_id, "error": str(exc)[:300]})
-
     execution_integrity = _validate_execution_integrity(
         trades, candidate_map, portfolio, starting_portfolio=starting_portfolio
     )
@@ -2723,13 +2715,7 @@ def run_autonomous_cycle(
         })
 
     _append_audit("AUTONOMOUS_CYCLE_COMPLETED", {"run_id": run_id, "decisions": len(decisions), "ordinary_trades": len(trades), "learning_decisions": len(learning_decisions), "learning_trades": len(learning_trades), "equity": equity, "status": portfolio.get("status"), "execution_integrity": execution_integrity, "shared_learning_buys": learning_account_result.get("buy_count", 0), "activation_analysis_id": activation_analysis.get("analysis_id")})
-    learning_result = None
-    try:
-        emit_progress(10, progress_total, "Kjører kontrollert parameterlæring og sluttkontroll")
-        from controlled_parameter_learning import run_automatic_learning_if_due
-        learning_result = run_automatic_learning_if_due(trigger="AUTONOMOUS_CYCLE", force=False)
-    except Exception as exc:
-        _append_audit("AUTOMATIC_LEARNING_HOOK_FAILED", {"run_id": run_id, "error": str(exc)})
+    learning_result = {"ran": False, "reason": "INDEPENDENT_WORKER"}
     capital_cleanup["cash_after"] = round(_f(portfolio.get("cash")), 2)
     capital_cleanup["ordinary_buys"] = sum(str(t.get("action") or "").upper() == "BUY" for t in trades)
     capital_cleanup["cash_decision"] = (
@@ -2873,6 +2859,9 @@ def render_learning_portfolio() -> None:
     if b2.button("🧭 Til Autonomi Oversikt", width="stretch", key="learning_to_overview_v19018b"):
         _navigate_autonomy_workspace("overview")
 
+    from ui.learning_control_center import render_learning_control_center
+    render_learning_control_center(namespace="learning_portfolio")
+
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Åpne læringsposisjoner", perf["open_positions"])
     c2.metric("Inngangsnotional", f"{perf['entry_notional']:,.0f}")
@@ -2963,7 +2952,8 @@ def render_learning_portfolio() -> None:
 
     try:
         from learning_observation_engine import render_weekly_learning_reports
-        render_weekly_learning_reports()
+        with st.expander("Tidligere ukentlige observasjonsrapporter"):
+            render_weekly_learning_reports()
     except Exception as exc:
         st.warning(f"Ukentlige kontrollerte læringsrapporter er midlertidig utilgjengelige: {str(exc)[:240]}")
 
@@ -3682,8 +3672,8 @@ def render_autonomous_portfolio(view: str = "autonomous") -> None:
         else:
             st.caption("Ingen beslutninger registrert.")
     with t3:
-        from controlled_parameter_learning import render_controlled_learning
-        render_controlled_learning(namespace="autonomous_portfolio")
+        if st.button("Åpne Learning 2.0", key="autonomy_open_learning_2"):
+            _navigate_autonomy_workspace("learning_portfolio")
     with t4:
         audit_rows = load_audit(1000)
         try:

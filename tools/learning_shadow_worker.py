@@ -22,5 +22,26 @@ def main():
         result['backfill'] = {'status': 'DEFERRED_CPU_BUDGET'}
     print(json.dumps(result, default=str))
 
+def weekly():
+    import json
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (1280 * 1024**2, 1280 * 1024**2))
+    resource.setrlimit(resource.RLIMIT_CPU, (100, 105))
+    from learning_weekly_runtime import run, worker_lock
+    from learning_weekly_report import deliver
+    from learning_observation_engine import run_learning_maintenance
+    from services.storage_service import get_storage_service
+    service = get_storage_service()
+    with worker_lock(service) as acquired:
+        if not acquired:
+            print(json.dumps({'status': 'BUSY'}))
+            return
+        result = run(service)
+        report = deliver(service)
+        observations = run_learning_maintenance(legacy_reports=False)
+        print(json.dumps({'evaluation': result, 'delivery': report.get('state', report.get('status')),
+                          'observations': observations.get('status')}, default=str))
+
+
 if __name__ == '__main__':
-    main()
+    weekly() if sys.argv[1:] == ['--weekly'] else main()

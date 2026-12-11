@@ -93,13 +93,13 @@ def complete(chosen,run_id,prepared,portfolio,trades,decisions,*,storage=None):
         canonical={(t.get('run_id'),t.get('ticker'),t.get('action')):t for t in ap._read(ap.LEARNING_TRADES_PATH,[]) or []}
         learning_trades=[canonical.get((t.get('run_id'),t.get('ticker'),t.get('action')),t) for t in learning_trades]
         shared=ap.sync_learning_account(learning,learning_trades,learning_decisions,run_id)
-        try:
-            from learning_runtime import capture_autonomy
-            capture_autonomy(candidates,parameters=__import__('dataclasses').asdict(params),run_id=run_id,portfolio_before=prepared['portfolio_before'])
-        except Exception as exc:ap._append_audit('EXPERIMENT_CAPTURE_FAILED',{'run_id':run_id,'error':type(exc).__name__})
+        # The immutable preparation receipt and the NOK journal already
+        # preserve the exact production inputs. Copying them into a gross-mark
+        # history frame adds no qualified learning evidence.
         return dict(run_id=run_id,period_id=period,learning_portfolio=learning,learning_trades=learning_trades,
             learning_decisions=learning_decisions,learning_observations=observations,learning_performance=performance,
-            autonomy_learning_account=shared,primary_ledger='SELECTED_NOK_JOURNAL_NO_LEGACY_MIRROR')
+            autonomy_learning_account=shared, experiment_source=preparation_key(chosen, run_id),
+            primary_ledger='SELECTED_NOK_JOURNAL_NO_LEGACY_MIRROR')
     token=ap._NOK_LEARNING.set(True)
     try:return storage.mutate_json(key,mutation)
     finally:ap._NOK_LEARNING.reset(token)

@@ -515,7 +515,9 @@ def test_real_upstream_contribution_and_learning_continue_with_new_book(ready,mo
     assert result['learning_portfolio']['closed_positions'][0]['pnl']==-500
     assert read(ap.LEARNING_OBSERVATIONS_PATH)[-1]['observation_id']=='OLD'
     assert result['learning_observations']['total']>=2
-    assert synced==['autonomy_learning'] and captures
+    assert synced==['autonomy_learning'] and not captures
+    assert result['experiment_source']==companion.preparation_key(chosen,'upstream')
+    assert r['pg'].read_json(result['experiment_source'])==prepared
     assert doc(r,'autonomy')==before
     assert companion.complete(chosen,'upstream',prepared,routing.view('autonomy'),[],[],storage=r['pg'])==result
     assert synced==['autonomy_learning'] # no duplicate learning bridge

@@ -1098,7 +1098,7 @@ def _weekly_due(now: datetime) -> bool:
 
 
 @tracked_job('Autonomi · læringsvedlikehold')
-def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader|None=None)->dict[str,Any]:
+def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader|None=None,legacy_reports=True)->dict[str,Any]:
     current=now or datetime.now(timezone.utc)
     result={"status":"COMPLETED","daily":{"status":"NOT_DUE"},
             "weekly":{"status":"NOT_DUE","notification":{"attempted":False,"sent":False},
@@ -1162,7 +1162,7 @@ def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader
         _release_memory("learning_maintenance_after_baseline")
 
     _breadcrumb("learning:maintenance:weekly_due:before")
-    weekly_due = _weekly_due(current)
+    weekly_due = legacy_reports and _weekly_due(current)
     _breadcrumb("learning:maintenance:weekly_due:after", {"due": weekly_due})
     if weekly_due:
         _breadcrumb("learning:maintenance:weekly_refresh:before")
@@ -1174,7 +1174,7 @@ def run_learning_maintenance(*,now:datetime|None=None,series_loader:SeriesLoader
         result["weekly"]=generate_weekly_report(now=current)
         _breadcrumb("learning:maintenance:weekly_report:after", {"status": result["weekly"].get("status")})
         _release_memory("learning_maintenance_after_weekly_report")
-    elif local.weekday() in {4,5,6}:
+    elif legacy_reports and local.weekday() in {4,5,6}:
         existing = next((row for row in load_weekly_reports() if str(row.get("week_key") or "") == local.strftime("%G-W%V")), None)
         if existing:
             notification = existing.get('notification') or {}

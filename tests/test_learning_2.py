@@ -1,0 +1,241 @@
+from copy import deepcopy
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from learning_evidence import CONTRACT, EVIDENCE_FIELDS, evaluate, qualify
+from learning_experiments import checksum
+from learning_parameter_registry import PARAMETERS
+from learning_weekly_runtime import ROOT, STATE, request_manual, run, scheduled_slot, worker_lock
+from services.storage_service import StorageService
+from test_revision_trade_postgres import pg
+from test_simulation_restart import certificate, sources, dump_program, sealed, storage, prepare
+
+NOW = datetime(2026, 12, 13, 8, tzinfo=timezone.utc)
+
+
+def rows(count=160):
+    day = NOW - timedelta(days=230)
+    result = []
+    while len(result) < count:
+        if day.weekday() < 5:
+            n = len(result)
+            refs = {field: checksum([field, n]) for field in EVIDENCE_FIELDS}
+            baseline = {'return': (.001 if n % 3 else -.002), 'cost_nok': 95,
+                        'capital_utilization': .7, 'trades': 2, 'closed_pnl_nok': [-10 if n % 3 == 0 else 21]}
+            result.append({'contract': CONTRACT, 'strategy_id': 'strategy', 'config_sha256': 'cfg',
+                           'observed_at': day.isoformat(), 'decision_at': day.isoformat(),
+                           'closed_at': (day + timedelta(hours=1)).isoformat(),
+                           'session': day.date().isoformat(), 'source_refs': refs,
+                           'regime': ('UP', 'DOWN', 'SIDEWAYS')[n % 3], 'champion': baseline,
+                           'challenger': dict(baseline, **{'return': baseline['return'] + .0015})})
+        day += timedelta(days=1)
+    return result
+
+
+def test_qualification_separates_bad_future_incomplete_and_duplicate():
+    data = rows(6)
+    bad = deepcopy(data[2])
+    bad['observed_at'] = (NOW + timedelta(days=3)).isoformat()
+    missing = deepcopy(data[3])
+    missing['source_refs'].pop('fx')
+    pending = deepcopy(data[4])
+    pending.update(observed_at=NOW.isoformat(), decision_at=NOW.isoformat(),
+                   closed_at=(NOW + timedelta(days=1)).isoformat(),
+                   session=(NOW + timedelta(days=1)).date().isoformat())
+    # Use a weekday with the outcome maturing later during the same session.
+    monday = NOW + timedelta(days=1)
+    pending.update(observed_at=monday.isoformat(), decision_at=monday.isoformat(),
+                   closed_at=(monday + timedelta(hours=1)).isoformat())
+    accepted, issues = qualify([data[0], data[1], data[0], bad, missing, pending],
+                                strategy_id='strategy', config_sha256='cfg', now=monday)
+    assert accepted == data[:2]
+    assert set(issues) == {'Duplikat: handelsdag', 'Ufullstendig: fx',
+                           'Ugyldig: tidsrekkefølge eller NOK-regnskap',
+                           'Foreløpig: venter på handelsdagens avslutning'}
+
+
+def test_paired_results_require_holdout_sensitivity_and_later_shadow():
+    paired = rows()
+    freeze = datetime.fromisoformat(paired[119]['closed_at']) + timedelta(minutes=1)
+    review_at = datetime.fromisoformat(paired[-1]['closed_at']) + timedelta(days=1)
+    pending = evaluate(paired[:120], paired[:120], frozen_at=freeze, now=review_at)
+    assert pending['status'] == 'KLAR FOR SKYGGESTEST'
+    result = evaluate(paired, paired[:120], frozen_at=freeze, now=review_at)
+    assert result == evaluate(paired, paired[:120], frozen_at=freeze, now=review_at)
+    assert result['status'] == 'KLAR FOR BRUKERVURDERING'
+    assert result['periods']['holdout']['sessions'] == 40
+    assert result['shadow']['lower_bound_session_pp'] > 0
+    assert evaluate(paired, [], frozen_at=freeze, now=review_at)['status'].startswith('AVVIST')
+    assert evaluate(paired[:35], [], frozen_at=freeze, now=review_at)['status'] == 'MANGLER DATAGRUNNLAG'
+    flat = [{**item, 'challenger': item['champion']} for item in paired]
+    assert evaluate(flat, flat, frozen_at=freeze, now=review_at)['status'] == 'INGEN DOKUMENTERT FORBEDRING'
+
+
+def test_independent_catchup_and_manual_resume(tmp_path, monkeypatch):
+    import learning_weekly_runtime as runtime
+    from autonomous_portfolio import AutonomousParameters
+    monkeypatch.setenv('APP_RUNTIME_ROOT', str(tmp_path))
+    service = StorageService(tmp_path, mode='local', database_url='')
+    config = asdict(AutonomousParameters())
+    monkeypatch.setattr(runtime, 'production_profile', lambda _: (config, 'strategy'))
+    monday = NOW + timedelta(days=1)
+    assert scheduled_slot(monday)[0] == scheduled_slot(NOW)[0]
+    with worker_lock(service) as first:
+        with worker_lock(service) as second:
+            assert first and not second
+    assert run(service, now=monday, deadline=0)['status'] == 'CHECKPOINTED'
+    assert run(service, now=monday)['status'] == 'COMPLETED'
+    assert run(service, now=monday)['status'] == 'NOT_DUE'
+    request_manual(service, 'operator')
+    request_manual(service, 'second')
+    assert run(service, now=monday)['id'].startswith('MANUAL-')
+    state = service.read_json(STATE)
+    assert state['latest']['rows']['minimum_investment_score']['before'] == 73
+    assert state['latest']['rows']['minimum_investment_score']['status'] == 'MANGLER DATAGRUNNLAG'
+    assert 'manual' not in state
+    assert service.read_json('autonomous_portfolio/parameters.json') is None
+
+
+def test_weekly_pdf_notification_is_sent_once(tmp_path, monkeypatch):
+    import learning_observation_engine as legacy
+    import learning_weekly_runtime as runtime
+    import notifier
+    import public_report_store
+    from autonomous_portfolio import AutonomousParameters
+    from learning_weekly_report import deliver
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(runtime, 'production_profile', lambda _: (asdict(AutonomousParameters()), 'strategy'))
+    monkeypatch.setattr(legacy, 'load_weekly_reports', lambda: [])
+    published, sent = [], []
+    monkeypatch.setattr(public_report_store, 'publish_durable_pdf', lambda record, data, **kwargs: published.append(data))
+    monkeypatch.setattr(notifier, 'send_pushover_alert', lambda *args, **kwargs: (sent.append(args) or (True, None)))
+    run(service, now=NOW)
+    assert deliver(service, now=NOW)['state'] == 'SENT'
+    assert deliver(service, now=NOW)['state'] == 'SENT'
+    assert len(published) == len(sent) == 1
+    assert published[0].startswith(b'%PDF')
+
+
+def test_archive_plan_postgres_dry_run_and_byte_restore(pg, tmp_path):
+    from tools.learning_archive_plan import export_archive, inventory, restore_files
+    name = ROOT + 'runs/W01.json'
+    value = {'value': 'blåbær'}
+    pg.write_json(name, value)
+    dry = inventory(pg)
+    record = next(row for row in dry if row['name'] == name)
+    assert 'payload' not in record and record['logical_bytes'] > 0
+    archive = tmp_path / 'batch.gz'
+    export_archive(archive, inventory(pg, archive=True))
+    target = tmp_path / 'restore'
+    assert restore_files(archive, target) >= 1
+    import json
+    assert json.loads((target / name).read_text()) == pg.read_json(name) == value
+
+
+def test_real_nok_replay_reuses_strategy_and_keeps_ledger_private(storage, sealed, monkeypatch):
+    from autonomous_portfolio import AutonomousParameters
+    from services.restart_trading import replay_autonomy_sessions
+    from test_restart_trading import candidate, evidence, trading_week_start
+
+    monkeypatch.setenv('APP_ENVIRONMENT', 'test')
+    draft = prepare(storage, sealed)
+    original = deepcopy(draft)
+    monday = trading_week_start(datetime.fromisoformat(draft['start_at']))
+    packet = []
+    for offset, price in ((0, 100), (3, 100), (4, 80)):
+        stamp = (monday + timedelta(days=offset)).isoformat()
+        packet.append({'decision_at': stamp, 'session': stamp[:10], 'quotes': evidence(stamp, price=price),
+                       'candidates': [candidate(stamp, price=price)], 'liquidity_shares': {'TEST': 100000}})
+    profile = asdict(AutonomousParameters())
+    production = replay_autonomy_sessions(draft, packet, profile)
+    conservative = replay_autonomy_sessions(draft, packet, {**profile, 'maximum_position_pct': 2.5})
+    assert production == replay_autonomy_sessions(draft, packet, profile)
+    assert sum(day['trades'] for day in production) == 2
+    assert sum(day['cost_nok'] for day in production) == 20
+    assert production[-1]['closed_pnl_nok'][0] < conservative[-1]['closed_pnl_nok'][0] < 0
+    assert draft == original
+
+
+def test_registry_proposes_only_conservative_position_risk_and_score_variants():
+    assert PARAMETERS['maximum_position_pct'].candidates(3.0) == [2.75, 2.5]
+    assert PARAMETERS['minimum_investment_score'].candidates(73.0) == [74.0, 75.0]
+    assert PARAMETERS['daily_loss_limit_pct'].candidates(.1) == []
+    source = (Path(__file__).parents[1] / 'scheduled_runner.py').read_text()
+    assert 'run_learning_maintenance(' not in source and 'run_shadow_job(' not in source
+
+
+def test_archive_deduplicates_same_session_without_discarding_other_sessions(tmp_path, monkeypatch):
+    import learning_runtime as runtime
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(runtime, 'storage', lambda: service)
+    frame = {'engine': 'AUTONOMY', 'run_id': '1', 'config': {'initial_cash': 500000},
+             'at': '2026-12-09T12:00:00+00:00', 'candidates': []}
+    assert runtime.archive(frame)['status'] == 'CAPTURED'
+    assert runtime.archive(dict(frame, run_id='2'))['status'] == 'DUPLICATE_CONTENT'
+    assert runtime.archive(dict(frame, run_id='3', at='2026-12-10T12:00:00+00:00'))['status'] == 'CAPTURED'
+    assert runtime.coverage()['deduplicated_frames'] == 1
+    assert runtime.coverage()['avoided_payload_bytes'] > 0
+
+
+def test_governance_has_no_automatic_mutation_and_old_endpoint_cannot_bypass(tmp_path, monkeypatch):
+    import autonomy_parameter_governance as governance
+    import learning_weekly_runtime as runtime
+    from autonomous_portfolio import AutonomousParameters
+    service = StorageService(tmp_path, mode='local', database_url='')
+    profile = asdict(AutonomousParameters())
+    monkeypatch.setattr(runtime, 'production_profile', lambda _: (profile, 'strategy'))
+    monkeypatch.setattr(governance, '_storage', lambda: service)
+    monkeypatch.setattr(governance, 'snapshot', lambda: service.read_json(governance.KEY))
+    monkeypatch.setattr(governance, 'now', lambda: NOW)
+    service.write_json(governance.KEY, profile)
+    receipt = {'shadow_packet_sha256': 'source-fixture'}
+    key = runtime.dataset_key(receipt)
+    service.write_json(key, receipt)
+    service.write_json(runtime.INPUTS, {'maximum_position_pct': key})
+    row = {'status': 'KLAR FOR BRUKERVURDERING', 'before': 3.0, 'after': 2.75,
+           'strategy_id': 'strategy', 'config_sha256': checksum(profile),
+           'tested_at': NOW.isoformat(), 'shadow': {'end': NOW.date().isoformat()},
+           'shadow_sha256': 'shadow-sha', 'historical_sha256': 'history-sha',
+           'reason': 'Kvalifisert test', 'evidence_key': key}
+    service.write_json(STATE, {'latest': {'rows': {'maximum_position_pct': row}}})
+    decide = governance.decide_learning_evidence
+    with pytest.raises(PermissionError):
+        decide('maximum_position_pct', row['evidence_key'], 'APPROVE', actor='operator')
+    record = decide('maximum_position_pct', row['evidence_key'], 'DEFER', actor='operator')
+    assert service.read_json(governance.KEY)['maximum_position_pct'] == 3.0
+    with pytest.raises(ValueError):
+        governance.decide(record['proposal_id'], 'APPROVE', actor='operator', confirmed=True)
+    decide('maximum_position_pct', row['evidence_key'], 'APPROVE', actor='operator', confirmed=True)
+    updated = service.read_json(governance.KEY)
+    assert updated['maximum_position_pct'] == 2.75
+    assert updated['minimum_investment_score'] == 73.0
+    assert updated['_governance']['history'][-1]['source'] == 'LEARNING_2_APPROVAL'
+    governance.rollback(actor='operator', confirmed=True)
+    assert service.read_json(governance.KEY)['maximum_position_pct'] == 3.0
+
+
+def test_supervisor_terminates_timed_out_worker_without_erasing_checkpoint(tmp_path, monkeypatch):
+    import subprocess
+    import learning_worker_scheduler as supervisor
+    from services import storage_service
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(storage_service, 'get_storage_service', lambda: service)
+    service.write_json(STATE, {'job': {'status': 'RUNNING', 'rows': {'current': 'saved'}}})
+
+    class TimeoutOnce:
+        stopped = False
+
+        def wait(self, timeout=None):
+            if not self.stopped:
+                raise subprocess.TimeoutExpired('worker', timeout)
+            return 0
+
+        def terminate(self):
+            self.stopped = True
+
+    monkeypatch.setattr(supervisor.subprocess, 'Popen', lambda *a, **kw: TimeoutOnce())
+    assert supervisor.run()['status'] == 'TIMEOUT_CHECKPOINT_RETAINED'
+    assert service.read_json(STATE)['job']['rows'] == {'current': 'saved'}

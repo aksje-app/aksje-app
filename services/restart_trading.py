@@ -424,3 +424,61 @@ def super_portfolio(*,period_id,run_id,at,evidence,config,pipeline,rebalance_pol
                     changes=result['changes'],entry_gate=result['entry_gate'],ranking=result['snapshot']['ranking'])
     return run(period_id=period_id,family='super_portfolio',run_id=run_id,at=at,evidence=evidence,settings=config,
                operation=operation,strategy_input=dict(pipeline=pipeline,rebalance_policy=rebalance_policy),account_ref=account_ref,storage=storage,routing_input=routing_input)
+
+
+def replay_autonomy_sessions(bundle, sessions, parameters):
+    """Run consecutive frozen sessions against a verified draft, entirely in memory."""
+    from services.production_restart import permission
+
+    restart.verify_bundle(bundle)
+    family = 'autonomy'
+    period_id = bundle['period_id']
+    opening = bundle['accounts'][family]
+    if opening['status'] != 'DRAFT' or opening['account']['positions'] or opening['account']['trades']:
+        raise ValueError('Learning replay requires a verified cash-only draft')
+    memory = Memory(bundle, restart._key(period_id))
+    scoped = restart.AccountStorage(period_id, memory)
+    scope = 'test' if os.getenv('APP_ENVIRONMENT') == 'test' else 'production'
+    approval = dict(approved_by='LEARNING_REPLAY', approval_ref='PRIVATE_MEMORY', family=family,
+                    opening_sha256=opening['opening_sha256'], start_at=bundle['start_at'],
+                    approved_at=bundle['start_at'], scope=scope)
+    with permission(period_id, family):
+        ledger.approve(family, approval, storage=scoped)
+    reference = account_reference(period_id, family, storage=memory)
+    previous_nav = opening['account']['initial_cash']
+    previous_fills = 0
+    result = []
+    token = _PREVIEW.set(True)
+    try:
+        for session in sessions:
+            timestamp = session['decision_at']
+            outcome = autonomy(period_id=period_id, run_id=session['session'], at=timestamp,
+                               evidence=session['quotes'], parameters=parameters,
+                               candidates=session['candidates'], account_ref=reference, storage=memory)
+            if not outcome['execution_integrity']['ok']:
+                raise ValueError('Learning replay execution integrity failed')
+            account = memory.bundle['accounts'][family]['account']
+            from services.economic_accounting_audit import audit
+            checked = audit(account, at=stamp(timestamp))
+            nav = checked['verified_nav']
+            if nav is None or nav <= 0:
+                raise ValueError('Missing qualified net NOK NAV')
+            fills = account['trades'][previous_fills:]
+            for fill in fills:
+                participation = fill['quantity'] / session['liquidity_shares'][fill['ticker']]
+                if participation > .01:
+                    raise ValueError('Simulated fill exceeds 1% of documented volume')
+            costs = sum(fill['transaction_cost'] for fill in fills)
+            slippage = sum(abs(fill['price'] - fill['cost_calculation']['reference_price'])
+                           * fill['quantity'] * fill['fx_rate']
+                           for fill in fills if 'cost_calculation' in fill)
+            result.append({'return': nav / previous_nav - 1,
+                           'capital_utilization': (nav - account['cash']) / nav,
+                           'cost_nok': costs + slippage,
+                           'trades': len(fills),
+                           'closed_pnl_nok': [fill['pnl'] for fill in fills if fill['action'] == 'SELL' and fill['ticker'] not in account['positions']]})
+            previous_fills += len(fills)
+            previous_nav = nav
+    finally:
+        _PREVIEW.reset(token)
+    return result
