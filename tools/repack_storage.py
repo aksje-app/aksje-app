@@ -25,6 +25,10 @@ import psycopg2
 TABLES = ('app_kv_store', 'app_jsonl_store')
 CLIENT_VERSION = '1.5.3'
 GIB = 1024 ** 3
+# Only identity, SHA-256 and timestamps cross the wire. Bound both row count
+# and variable metadata; an unexpected oversized identity fails closed.
+FINGERPRINT_PAGE_ROWS = 4096
+FINGERPRINT_METADATA_BYTES = 2048
 # Shared with diagnostic_retention and its maintenance callers. Observe the
 # report lock from execution_coordination; never acquire or cancel that lock.
 MAINTENANCE_LOCK_ID = 1245524311
@@ -414,6 +418,10 @@ def fingerprints(config):
     PostgreSQL computes each SHA-256 on the native UTF-8 string, avoiding a
     client allocation of the seven large legacy values. Server work is still
     one potentially large text value at a time. All pages share one snapshot.
+    At most 4096 rows cross the wire per page, each with <=2048 UTF-8 bytes
+    of variable metadata, a 64-byte hash and two integers. This caps variable
+    strings at 8 MiB/page, independently of payload size. Oversized metadata
+    aborts rather than truncating/skipping any part of an invariant.
     """
     result = {}
     started = time.monotonic()
@@ -432,24 +440,36 @@ def fingerprints(config):
                 if table == 'app_kv_store':
                     where = '' if after is None else ' WHERE name>%s'
                     args = () if after is None else (after[0],)
-                    cur.execute('SELECT name,NULL::bigint,octet_length(payload),'
-                                "encode(sha256(convert_to(payload,'UTF8')),'hex'),updated_at "
-                                'FROM app_kv_store' + where + ' ORDER BY name LIMIT 128', args)
+                    cur.execute('SELECT CASE WHEN octet_length(name)+octet_length(updated_at)<=%s '
+                                'THEN name ELSE NULL END,NULL::bigint,octet_length(payload),'
+                                "encode(sha256(convert_to(payload,'UTF8')),'hex'),"
+                                'CASE WHEN octet_length(name)+octet_length(updated_at)<=%s '
+                                'THEN updated_at ELSE NULL END '
+                                'FROM app_kv_store' + where + ' ORDER BY name LIMIT %s',
+                                (FINGERPRINT_METADATA_BYTES, FINGERPRINT_METADATA_BYTES) + args + (FINGERPRINT_PAGE_ROWS,))
                 else:
                     where = '' if after is None else ' WHERE id>%s'
                     args = () if after is None else (after[1],)
-                    cur.execute('SELECT name,id,octet_length(payload),'
-                                "encode(sha256(convert_to(payload,'UTF8')),'hex'),created_at "
-                                'FROM app_jsonl_store' + where + ' ORDER BY id LIMIT 128', args)
+                    cur.execute('SELECT CASE WHEN octet_length(name)+octet_length(created_at)<=%s '
+                                'THEN name ELSE NULL END,id,octet_length(payload),'
+                                "encode(sha256(convert_to(payload,'UTF8')),'hex'),"
+                                'CASE WHEN octet_length(name)+octet_length(created_at)<=%s '
+                                'THEN created_at ELSE NULL END '
+                                'FROM app_jsonl_store' + where + ' ORDER BY id LIMIT %s',
+                                (FINGERPRINT_METADATA_BYTES, FINGERPRINT_METADATA_BYTES) + args + (FINGERPRINT_PAGE_ROWS,))
                 page = cur.fetchall()
                 if not page:
                     break
                 for row in page:
+                    if row[0] is None or row[4] is None:
+                        raise SafetyError('Fingerprint identity or timestamp exceeds bounded metadata budget')
                     digest.update(json.dumps(row, ensure_ascii=True, separators=(',', ':')).encode())
                     digest.update(b'\n')
                     rows += 1
                     total += row[2]
                 after = page[-1][:2]
+                # Release this page before libpq/Python allocate the next one.
+                del page
             result[table] = {'rows': rows, 'wire_bytes': total, 'raw_rows_sha256': digest.hexdigest()}
     return result
 

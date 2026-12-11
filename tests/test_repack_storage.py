@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
+import time
 from urllib.parse import urlsplit
 
 import pytest
@@ -196,6 +197,68 @@ def test_full_raw_fingerprints_include_every_row_and_nonpayload_columns(pg, monk
     assert after['app_kv_store']['raw_rows_sha256'] != before['app_kv_store']['raw_rows_sha256']
     assert after['app_kv_store']['wire_bytes'] == before['app_kv_store']['wire_bytes']
     assert after['app_jsonl_store'] == before['app_jsonl_store']
+
+
+def test_fingerprint_large_pages_match_128_with_bounded_metadata(pg, monkeypatch):
+    config = replace(_config(), database=urlsplit(pg.database_url).path.lstrip('/'))
+    stats = []
+    class CountingCursor(repack.psycopg2.extensions.cursor):
+        def fetchall(self):
+            rows = super().fetchall()
+            if rows and len(rows[0]) == 5:
+                strings = sum(len(value.encode()) for row in rows for value in row if isinstance(value, str))
+                python_bytes = sys.getsizeof(rows) + sum(sys.getsizeof(row) + sum(sys.getsizeof(value) for value in row) for row in rows)
+                stats.append((len(rows), strings, python_bytes))
+            return rows
+    def connect(_config):
+        conn = repack.psycopg2.connect(pg.database_url, cursor_factory=CountingCursor)
+        conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
+        return conn
+    monkeypatch.setattr(repack, '_read_connection', connect)
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO app_kv_store(name,payload,updated_at) SELECT "
+                    "(ARRAY['å','é','é','猫','z','Å','🙂'])[1+(i%7)]||'/'||lpad(i::text,6,'0'), "
+                    "CASE WHEN i=4096 THEN repeat('å', 2*1024*1024) ELSE '{\"ok\":true}' END, "
+                    "'2026-12-11 20:00:00+00' FROM generate_series(1,8201) AS s(i)")
+        cur.execute("INSERT INTO app_jsonl_store(id,name,payload,created_at) SELECT i*17, "
+                    "(ARRAY['å','猫','é'])[1+(i%3)]||'/events', "
+                    "CASE WHEN i=4096 THEN repeat('猫',1024*1024) ELSE '{}' END, "
+                    "'2026-12-11 20:00:00+00' FROM generate_series(1,8203) AS s(i)")
+    measurements = {}
+    for page_size in (128, 4096):
+        monkeypatch.setattr(repack, 'FINGERPRINT_PAGE_ROWS', page_size)
+        stats.clear()
+        started = time.monotonic()
+        result = repack.fingerprints(config)
+        measurements[page_size] = (result, time.monotonic()-started, list(stats))
+        assert max(count for count, _, _ in stats) <= page_size
+        assert max(strings for _, strings, _ in stats) <= page_size * (repack.FINGERPRINT_METADATA_BYTES + 64)
+    old, new = measurements[128], measurements[4096]
+    assert old[0] == new[0]
+    assert new[0]['app_kv_store']['rows'] == 8201
+    assert new[0]['app_jsonl_store']['rows'] == 8203
+    assert len(old[2]) == 130
+    assert len(new[2]) == 6
+    assert max(count for count, _, _ in new[2]) == 4096
+    assert max(memory for _, _, memory in new[2]) < 4*1024*1024
+    print('fingerprint_page_benchmark', {size: {'seconds': round(value[1], 4),
+          'nonempty_pages': len(value[2]), 'max_string_bytes': max(x[1] for x in value[2]),
+          'max_python_bytes': max(x[2] for x in value[2])} for size, value in measurements.items()})
+
+
+@pytest.mark.parametrize('table,column', [('app_kv_store','updated_at'), ('app_jsonl_store','created_at')])
+def test_fingerprint_oversized_metadata_fails_closed_without_returning_it(pg, monkeypatch, table, column):
+    config = replace(_config(), database=urlsplit(pg.database_url).path.lstrip('/'))
+    def connect(_config):
+        conn = pg._conn()
+        conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
+        return conn
+    monkeypatch.setattr(repack, '_read_connection', connect)
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute(f"INSERT INTO {table}(name,payload,{column}) VALUES ('small-key','{{}}',%s)",
+                    ('sensitive-metadata' * 1000,))
+    with pytest.raises(repack.SafetyError, match='bounded metadata budget'):
+        repack.fingerprints(config)
 
 
 def _fake_client(tmp_path, monkeypatch, source):
