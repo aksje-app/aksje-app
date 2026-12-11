@@ -316,3 +316,19 @@ def test_worker_observation_logging_does_not_overwrite_scheduler_marker(monkeypa
     monkeypatch.setattr(runtime_breadcrumbs, 'mark_breadcrumb', lambda *a, **k: pytest.fail('Shared scheduler write'))
     engine._breadcrumb('learning:maintenance:daily')
     assert 'learning:maintenance:daily' in capsys.readouterr().out
+
+
+def test_staged_history_audit_resumes_without_missing_legacy_fallback(tmp_path, monkeypatch):
+    import learning_runtime as archive
+    import staged_entry_history_audit as staging
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(archive, 'storage', lambda: service)
+    legacy = {'run_id': 'legacy', 'pipeline': {'candidates': []}, 'at': '2026-12-07T12:00:00+00:00'}
+    service.write_json(staging.FRAME_KEY, [legacy])
+    for frame in (legacy, {**legacy, 'run_id': 'new', 'at': '2026-12-08T12:00:00+00:00'}):
+        archive.archive(dict(frame, engine='SUPER_PORTFOLIO', config={'initial_cash': 500000}))
+    first = staging.run_once(service=service, limit=1)
+    assert first['total'] == 1 and first['pending'] == 1
+    second = staging.run_once(service=service, limit=1)
+    assert second['total'] == 2 and second['pending'] == 0
+    assert staging.run_once(service=service) == second

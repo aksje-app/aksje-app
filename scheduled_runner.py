@@ -796,38 +796,10 @@ def _run_once_locked() -> dict[str, Any]:
     except Exception as exc:
         state["learning_price_archive"] = {"state": "FAILED", "error_type": type(exc).__name__}
 
-    # Bounded historical acquisition; always advisory and isolated from trades.
-    try:
-        if _optional_memory_ready("strategy_history"):
-            from strategy_history_worker import run_once as run_strategy_history
-            with _phase_timing(state, "strategy_history"):
-                state["strategy_history"] = run_strategy_history()
-    except Exception as exc:
-        state["strategy_history"] = {"status":"FAILED","reason":str(exc)[:250]}
-
-    try:
-        if _optional_memory_ready("staged_entry_audit"):
-            from staged_entry_history_audit import run_once as audit_staging
-            with _phase_timing(state, "staged_entry_audit"):
-                state["staged_entry_audit"] = audit_staging()
-    except Exception as exc:
-        state["staged_entry_audit"] = {"status":"FAILED","reason":type(exc).__name__}
-
-    try:
-        if _optional_memory_ready("portfolio_historical_optimization"):
-            from portfolio_history_optimizer import run_once as optimize_history
-            with _phase_timing(state, "portfolio_historical_optimization"):
-                state["portfolio_historical_optimization"] = optimize_history()
-    except Exception as exc:
-        state["portfolio_historical_optimization"] = {"status":"FAILED","reason":type(exc).__name__}
-
-    try:
-        if _optional_memory_ready("historical_research_notifications"):
-            from services.history_research_notifications import run_once as notify_history
-            with _phase_timing(state, "historical_research_notifications"):
-                state["historical_research_notifications"] = notify_history()
-    except Exception as exc:
-        state["historical_research_notifications"] = {"status":"FAILED","reason":type(exc).__name__}
+    # Autonomy and Super Portfolio learning research run on the learning cron.
+    for name in ("strategy_history", "staged_entry_audit", "portfolio_historical_optimization",
+                 "historical_research_notifications"):
+        state[name] = {"status": "INDEPENDENT_WORKER"}
 
     try:
         if _optional_memory_ready("superfund_historical_research"):

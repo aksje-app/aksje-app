@@ -31,7 +31,7 @@ Kilder er `app_jsonl_store` for `controlled_learning/audit.jsonl`, den styrte pa
 | Komponent | Rolle |
 | --- | --- |
 | `autonomous_portfolio`, `autonomous_orchestrator`, `market_intelligence` | Produserer ordinære beslutninger, rapporter og journaler. Synkrone opsjonelle evalueringer fjernet. Daglige handels- og stoppregler fortsetter i motorene. |
-| `learning_observation_engine`, `services/learning_position_outcomes`, `learning_cost_reference` | Måling av faktiske observasjonsutfall og benchmark. Kjøres fortsatt på egen cron hvert 30. minutt. Foreløpig observasjonsanalyse kvalifiserer ikke en parameter. |
+| `learning_observation_engine`, `services/learning_position_outcomes`, `learning_cost_reference` | Måling av faktiske observasjonsutfall og benchmark. Kjøres fortsatt på egen cron hvert 30. minutt. Foreløpig observasjonsanalyse kvalifiserer ikke en parameter. Eldre Autonomi- og Super Portfolio-research med staging-audit kjøres i den isolerte arbeideren etter observasjonsmåling når budsjettet tillater det. |
 | `learning_runtime`, `learning_experiments`, `backtesting_engine`, `replay_contract`, `replay_engine` | Tidligere arkiv, research og beslutningsreplay beholdes. Shortlist-, merkesimulerings- og beslutningsreplay alene mangler fullstendig netto NOK-proveniens. |
 | `services/restart_trading`, `portfolio_accounting`, `trading_costs` | Den ordinære Autonomi-algoritmen kjører mot egne minnekopier av en verifisert NOK-kladd, med samme fondsbalanse, fill-regler, valuta og kostnadsmodell. Ledgeren er deterministisk og brukes for begge armer. |
 | `learning_parameter_registry`, `learning_replay_evidence`, `learning_evidence` | Konservative varianter, opptakskrav, parvis evaluering og beslutningsgrenser. |

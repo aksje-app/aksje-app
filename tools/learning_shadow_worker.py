@@ -40,8 +40,24 @@ def weekly():
         result = run(service)
         report = deliver(service)
         observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
+        research = {}
+        if process_time() < 55:
+            from staged_entry_history_audit import run_once as audit_staging
+            from strategy_history_worker import run_once as history
+            from portfolio_history_optimizer import run_once as optimize
+            from services.history_research_notifications import run_once as notify
+            for name, operation in (('staged_entry_audit', audit_staging), ('strategy_history', history),
+                                    ('portfolio_historical_optimization', optimize),
+                                    ('historical_research_notifications', notify)):
+                if process_time() >= 55:
+                    research[name] = 'DEFERRED_CPU_BUDGET'
+                    break
+                try:
+                    research[name] = operation().get('status')
+                except Exception as exc:
+                    research[name] = type(exc).__name__
         print(json.dumps({'evaluation': result, 'delivery': report.get('state', report.get('status')),
-                          'observations': observations.get('status')}, default=str))
+                          'observations': observations.get('status'), 'research': research}, default=str))
 
 
 if __name__ == '__main__':
