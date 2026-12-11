@@ -80,6 +80,7 @@ class ReadOnlyStorage:
         conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
         return conn
     def read_json(self, name, default=None):
+        from services import compact_history_codec
         from services.restart_payload_codec import decode_document,MAX_STORED_BYTES
         from services.storage_references import can_contain_references, has_references
 
@@ -96,6 +97,10 @@ class ReadOnlyStorage:
                     raise ValueError('Stored document exceeds bounded read limit: '+name)
                 cursor.execute('SELECT payload FROM app_kv_store WHERE name=%s', (name,))
                 value=json.loads(cursor.fetchone()[0])
+                if compact_history_codec.eligible(name):
+                    unpacked = compact_history_codec.decode(value, limit=limit)
+                    if unpacked is not None:
+                        value = json.loads(unpacked)
                 if restart and isinstance(value,dict) and value.get('__restart_storage__')=='ARCHIVED_EVENT_PAYLOADS_V2':
                     from services.restart_payload_archive import make_loader
                     return decode_document(value,payload_loader=make_loader(self))

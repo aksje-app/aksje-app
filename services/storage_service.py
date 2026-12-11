@@ -27,7 +27,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from storage_architecture import get_runtime_paths
 from utils import _now_iso
 from services.restart_payload_codec import RestartPayloadError,decode_document
-from services import storage_references
+from services import compact_history_codec, storage_references
 
 try:
     import psycopg2  # type: ignore
@@ -127,6 +127,10 @@ def _load_json_document(name,raw, *, storage=None, connection=None, read_only_sn
                       else make_loader(storage, connection=connection))
             return decode_document(value, payload_loader=loader)
         return decode_document(value)
+    if compact_history_codec.eligible(name):
+        unpacked = compact_history_codec.decode(value)
+        if unpacked is not None:
+            value = json.loads(unpacked)
     if storage_references.can_contain_references(name) and storage_references.has_references(value):
         return storage_references.resolve_references(
             value, lambda keys: storage._load_reference_targets(keys, connection=connection)
@@ -256,6 +260,8 @@ class StorageService:
         payload = data if _restart_bundle(name) and self.using_postgres() and not isinstance(data,str) else json.dumps(data, ensure_ascii=_restart_bundle(name), default=str)
         attempts = max(1, min(5, int(attempts or 1)))
         if self.using_postgres():
+            if not self.allow_local_fallback and isinstance(payload, str):
+                payload = compact_history_codec.encode_write(name, payload)
             last_error: Exception | None = None
             for attempt in range(1, attempts + 1):
                 try:
@@ -991,6 +997,8 @@ class StorageService:
                         from services.large_json_write import write_restart_payload
                         write_restart_payload(cur, name, payload)
                     else:
+                        if not self.allow_local_fallback:
+                            payload = compact_history_codec.encode_write(name, payload)
                         cur.execute(
                             """INSERT INTO app_kv_store (name, payload, updated_at)
                             VALUES (%s, %s, NOW()::TEXT) ON CONFLICT (name)
