@@ -211,3 +211,120 @@ def test_empty_tables_and_invalid_budgets(pg):
     pg.allow_local_fallback = True
     with pytest.raises(ValueError, match='authoritative'):
         audit.audit_all(pg)
+
+
+def _original_json_failure(pg, raw, *, jsonl=False):
+    if jsonl:
+        _seed(pg, [('other.json', '{}')], [(43, 'events/problem.jsonl', raw)])
+    else:
+        _seed(pg, [('other.json', '{}'), ('super_portfolio/state.json', raw)])
+    events = []
+    original = audit.audit_all(pg, emit=events.append)
+    exceptions = [row for row in _rows(events) if row['status'] == 'INVALID_JSON']
+    return original, exceptions
+
+
+def test_compatibility_supplement_preserves_original_status_raw_bytes_and_exact_private_paths(pg):
+    raw = '{"private":"must-not-leak","a/b":[NaN,{"~child":Infinity}],"neg":-Infinity}'
+    original, exceptions = _original_json_failure(pg, raw)
+    original_copy, exceptions_copy = json.loads(json.dumps(original)), json.loads(json.dumps(exceptions))
+    events = []
+    result = audit.audit_json_compatibility(pg, original, exceptions, emit=events.append)
+    assert result['status'] == 'WHOLE_DATASET_AUDITED_WITH_PREEXISTING_NONSTANDARD_JSON'
+    assert result['original_status'] == original['status'] == 'INCOMPLETE'
+    assert original == original_copy and exceptions == exceptions_copy
+    assert result['original_coverage_sha256'] == original['coverage_sha256']
+    assert result['application_json_valid_rows'] == result['matched_raw_sha256_rows'] == 1
+    assert result['json_standard_valid_rows'] == 0
+    assert result['whole_dataset_application_json_valid_rows'] == original['rows'] == 2
+    assert result['constant_tokens'] == result['constant_nodes'] == {'NaN': 1, 'Infinity': 1, '-Infinity': 1}
+    assert result['automatic_repack_approval'] is False
+    assert result['transaction_read_only'] == 'on'
+    assert result['transaction_isolation'] == 'repeatable read'
+    nodes = [event for event in events if event['kind'] == 'nonstandard_json_node']
+    assert [node['json_pointer'] for node in nodes] == ['/a~1b/0', '/a~1b/1/~0child', '/neg']
+    assert [node['object_member_ordinals'] for node in nodes] == [[1], [1, 0], [2]]
+    assert 'must-not-leak' not in json.dumps({'result': result, 'events': events})
+    assert result['exception_sources'][0]['wire_sha256'] == sha256(raw.encode()).hexdigest()
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT payload FROM app_kv_store WHERE name='super_portfolio/state.json'")
+        assert cur.fetchone()[0] == raw
+    assert audit.audit_all(pg)['coverage_sha256'] == original['coverage_sha256']
+
+
+def test_compatibility_counts_all_duplicate_raw_members_but_not_quoted_words(pg):
+    original, exceptions = _original_json_failure(pg, '{"same":NaN,"same":Infinity,"words":["NaN","Infinity"]}')
+    events = []
+    result = audit.audit_json_compatibility(pg, original, exceptions, emit=events.append)
+    assert result['constant_nodes'] == {'NaN': 1, 'Infinity': 1}
+    nodes = [event for event in events if event['kind'] == 'nonstandard_json_node']
+    assert [event['json_pointer'] for event in nodes] == ['/same', '/same']
+    assert [event['object_member_ordinals'] for event in nodes] == [[0], [1]]
+
+
+def test_compatibility_matches_jsonl_name_and_exact_id(pg):
+    original, exceptions = _original_json_failure(pg, '{"a":NaN}', jsonl=True)
+    result = audit.audit_json_compatibility(pg, original, exceptions)
+    assert result['status'] == 'WHOLE_DATASET_AUDITED_WITH_PREEXISTING_NONSTANDARD_JSON'
+    assert result['exception_sources'][0]['id'] == 43
+    with pg._conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE app_jsonl_store SET name='different.jsonl' WHERE id=43")
+    result = audit.audit_json_compatibility(pg, original, exceptions)
+    assert result['status'] == 'INCOMPLETE'
+    assert result['exception_classifications'] == {'MISSING_ORIGINAL_EXCEPTION': 1}
+
+
+@pytest.mark.parametrize('raw', ['{"a":NaN} trailing', '{"a":NaN,}', '{"a":', '[NaN,,Infinity]'])
+def test_nonstandard_tokens_do_not_explain_unparseable_json(pg, raw):
+    original, exceptions = _original_json_failure(pg, raw)
+    result = audit.audit_json_compatibility(pg, original, exceptions)
+    assert result['status'] == 'INCOMPLETE'
+    assert result['exception_classifications'] == {'UNPARSEABLE_APPLICATION_JSON': 1}
+    assert result['application_json_valid_rows'] == 0
+    assert result['whole_dataset_application_json_valid_rows'] is None
+
+
+@pytest.mark.parametrize('change,expected', [('update', 'RAW_SOURCE_CHANGED'), ('delete', 'MISSING_ORIGINAL_EXCEPTION')])
+def test_compatibility_rejects_changed_or_missing_original_row(pg, change, expected):
+    original, exceptions = _original_json_failure(pg, '{"a":NaN}')
+    with pg._conn() as conn, conn.cursor() as cur:
+        if change == 'update':
+            cur.execute("UPDATE app_kv_store SET payload='{\"a\":Infinity}' WHERE name='super_portfolio/state.json'")
+        else:
+            cur.execute("DELETE FROM app_kv_store WHERE name='super_portfolio/state.json'")
+    result = audit.audit_json_compatibility(pg, original, exceptions)
+    assert result['status'] == 'INCOMPLETE'
+    assert result['exception_classifications'] == {expected: 1}
+
+
+def test_compatibility_requires_complete_unique_original_exception_set_and_hash_coverage(pg):
+    original, exceptions = _original_json_failure(pg, '{"a":NaN}')
+    with pytest.raises(ValueError, match='exactly once'):
+        audit.audit_json_compatibility(pg, original, [])
+    with pytest.raises(ValueError, match='Duplicate'):
+        audit.audit_json_compatibility(pg, original, exceptions + exceptions)
+    changes = [
+        {'hashed_rows': 1}, {'unvisited_rows': 1}, {'status': 'AUDITED'},
+        {'classifications': {'VALID_JSON': 1, 'INCOMPLETE_OVERSIZED': 1}},
+        {'coverage_sha256': 'wrong'}, {'database': 'wrong_database'},
+    ]
+    for change in changes:
+        with pytest.raises(ValueError):
+            audit.audit_json_compatibility(pg, {**original, **change}, exceptions)
+
+
+def test_compatibility_budget_or_unreproduced_failure_cannot_certify(pg):
+    original, exceptions = _original_json_failure(pg, '{"a":NaN,"big":"' + 'x' * 2000 + '"}')
+    result = audit.audit_json_compatibility(pg, original, exceptions, max_document_bytes=128)
+    assert result['status'] == 'INCOMPLETE'
+    assert result['exception_classifications'] == {'INCOMPLETE_OVERSIZED': 1}
+    timed = audit.audit_json_compatibility(pg, original, exceptions, max_snapshot_seconds=0.000000001)
+    assert timed['status'] == 'INCOMPLETE' and timed['unvisited_exception_rows'] == 1
+
+
+def test_compatibility_output_failure_does_not_return_certificate(pg):
+    original, exceptions = _original_json_failure(pg, '{"a":NaN}')
+    def broken(_event):
+        raise OSError('Private evidence output failed')
+    with pytest.raises(OSError, match='Private evidence output failed'):
+        audit.audit_json_compatibility(pg, original, exceptions, emit=broken)

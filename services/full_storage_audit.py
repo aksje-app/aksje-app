@@ -362,3 +362,245 @@ def audit_all(storage, *, max_document_bytes=64 * MIB, max_batch_bytes=64 * MIB,
                   status='AUDITED' if not deadline_reached and result['valid_json_rows'] == expected
                          and result['hashed_rows'] == expected and result['rows'] == expected else 'INCOMPLETE')
     return result
+
+
+class _JsonObjectMembers(list):
+    """Keep duplicate raw members so diagnostic paths do not silently vanish."""
+
+
+_NONSTANDARD_MARKERS = {name: object() for name in ('NaN', 'Infinity', '-Infinity')}
+
+
+def _nonstandard_nodes(value, pointer='', member_ordinals=()):
+    for name, marker in _NONSTANDARD_MARKERS.items():
+        if value is marker:
+            yield {'classification': name, 'json_pointer': pointer,
+                   'object_member_ordinals': list(member_ordinals)}
+            return
+    if isinstance(value, _JsonObjectMembers):
+        for ordinal, (key, child) in enumerate(value):
+            escaped = key.replace('~', '~0').replace('/', '~1')
+            yield from _nonstandard_nodes(child, pointer + '/' + escaped,
+                                          member_ordinals + (ordinal,))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _nonstandard_nodes(child, pointer + '/' + str(index), member_ordinals)
+
+
+def _original_exception_count(original):
+    """A supplement cannot repair missing coverage, hashes or other skips."""
+    if original.get('status') != 'INCOMPLETE':
+        raise ValueError('Supplement requires an unchanged INCOMPLETE original audit')
+    integer_fields = ('rows', 'expected_rows', 'hashed_rows', 'valid_json_rows', 'unvisited_rows')
+    if any(type(original.get(field)) is not int or original[field] < 0 for field in integer_fields):
+        raise ValueError('Original audit coverage counters are invalid')
+    if not (original['rows'] == original['expected_rows'] == original['hashed_rows']
+            and original['unvisited_rows'] == 0):
+        raise ValueError('Original audit must have full row and raw-hash coverage without skips')
+    counts = original.get('classifications')
+    if (not isinstance(counts, dict) or set(counts) - set(VALID_STATES + ('INVALID_JSON',))
+            or any(type(count) is not int or count < 0 for count in counts.values())
+            or sum(counts.values()) != original['rows']
+            or sum(counts.get(state, 0) for state in VALID_STATES) != original['valid_json_rows']
+            or counts.get('INVALID_JSON', 0) <= 0):
+        raise ValueError('Only fully counted original JSON-validation exceptions may be supplemented')
+    digest = original.get('coverage_sha256')
+    if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+        raise ValueError('Original audit coverage SHA-256 is missing or invalid')
+    if not original.get('database') or not original.get('snapshot_at'):
+        raise ValueError('Original audit database identity and snapshot are required')
+    return counts['INVALID_JSON']
+
+
+def audit_json_compatibility(storage, original_summary, exception_rows, *,
+                             max_document_bytes=64 * MIB, statement_timeout_seconds=30,
+                             max_snapshot_seconds=300, emit=None):
+    """Supplement *all* original JSON exceptions without relabelling that audit.
+
+    A complete original raw inventory plus exact matching exception-row hashes
+    can classify pre-existing Python NaN/Infinity encodings without rescanning
+    the other, already validated rows. The combined evidence describes the
+    original snapshot, not an unverified assertion that the live dataset cannot
+    have changed since then. This API provides no mutation or repack approval.
+
+    ``emit`` receives private payload-free exception and constant-node evidence.
+    JSON Pointer paths expose field names, so route them to the private evidence
+    destination, not public logs. Object member ordinals disambiguate duplicate
+    raw keys that Python's normal dict decoder would otherwise overwrite.
+    """
+    if not storage.using_postgres() or storage.allow_local_fallback:
+        raise ValueError('Compatibility supplement requires authoritative PostgreSQL')
+    if not (0 < max_document_bytes <= 128 * MIB and 1 <= statement_timeout_seconds <= 120
+            and 0 < max_snapshot_seconds <= 1800):
+        raise ValueError('Invalid compatibility audit budget')
+    expected = _original_exception_count(original_summary)
+    if emit is None:
+        emit = lambda _event: None
+    result = {'audit_kind': 'json_compatibility_supplement', 'audit_version': 1,
+              'original_status': original_summary['status'],
+              'original_coverage_sha256': original_summary['coverage_sha256'],
+              'original_snapshot_at': original_summary['snapshot_at'],
+              'original_rows': original_summary['rows'],
+              'original_standard_valid_rows': original_summary['valid_json_rows'],
+              'expected_exception_rows': expected, 'rows': 0, 'matched_raw_sha256_rows': 0,
+              'json_standard_valid_rows': 0, 'application_json_valid_rows': 0,
+              'exception_sources': [],
+              'automatic_repack_approval': False,
+              'coverage_meaning': 'original audited snapshot plus exact raw-hash-matched exception classification'}
+    statuses, tokens, nodes, coverage = Counter(), Counter(), Counter(), sha256()
+    started = time.monotonic()
+    timed_out = False
+    with TemporaryDirectory(prefix='json-compatibility-audit-') as directory, closing(
+            sqlite3.connect(str(Path(directory) / 'exceptions.sqlite'))) as local:
+        local.execute('PRAGMA cache_size=-4096')
+        local.execute('PRAGMA temp_store=FILE')
+        local.execute('''CREATE TABLE exceptions (
+            table_name TEXT, name TEXT, row_id INTEGER, evidence TEXT NOT NULL,
+            PRIMARY KEY(table_name,name,row_id))''')
+        supplied = 0
+        for item in exception_rows:
+            if not isinstance(item, dict):
+                raise ValueError('Original exception evidence must be an object')
+            table, name, row_id = item.get('table'), item.get('name'), item.get('id')
+            checksum = item.get('wire_sha256')
+            if (table not in TABLES or not isinstance(name, str) or item.get('status') != 'INVALID_JSON'
+                    or item.get('json_valid') is not False
+                    or (table == 'app_kv_store' and row_id is not None)
+                    or (table == 'app_jsonl_store' and type(row_id) is not int)
+                    or type(item.get('wire_bytes')) is not int or item['wire_bytes'] < 0
+                    or not isinstance(checksum, str) or len(checksum) != 64
+                    or any(c not in '0123456789abcdef' for c in checksum)):
+                raise ValueError('Original exception identity, byte count or raw SHA-256 is invalid')
+            try:
+                local.execute('INSERT INTO exceptions VALUES (?,?,?,?)', (
+                    table, name, -1 if row_id is None else row_id,
+                    json.dumps(item, ensure_ascii=True, separators=(',', ':'))))
+            except sqlite3.IntegrityError:
+                raise ValueError('Duplicate original exception identity') from None
+            supplied += 1
+            if supplied > expected:
+                raise ValueError('Exception list exceeds the original invalid-JSON count')
+        if supplied != expected:
+            raise ValueError('Every original invalid-JSON row must be supplied exactly once')
+        local.commit()
+
+        def record(event):
+            result['rows'] += 1
+            statuses[event['status']] += 1
+            result['matched_raw_sha256_rows'] += int(event.get('raw_matches_original') is True)
+            result['json_standard_valid_rows'] += int(event.get('json_standard_valid') is True)
+            result['application_json_valid_rows'] += int(event.get('application_json_valid') is True)
+            result['exception_sources'].append({field: event.get(field) for field in (
+                'table', 'name', 'id', 'status', 'original_wire_sha256', 'original_wire_bytes',
+                'wire_sha256', 'wire_bytes', 'raw_matches_original', 'json_standard_valid',
+                'application_json_valid', 'constant_tokens', 'constant_nodes',
+                'raw_object_member_paths_complete')})
+            coverage.update(json.dumps(event, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode())
+            coverage.update(b'\n')
+            emit(event)
+
+        with closing(storage._conn()) as conn:
+            conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT set_config('statement_timeout', %s, true)",
+                            (f'{statement_timeout_seconds}s',))
+                cur.execute("SET LOCAL idle_in_transaction_session_timeout='60s'")
+                cur.execute("SELECT current_database(), transaction_timestamp(), current_setting('server_encoding'), "
+                            "current_setting('transaction_read_only'), current_setting('transaction_isolation')")
+                database, timestamp, encoding, readonly, isolation = cur.fetchone()
+                if database != original_summary['database'] or encoding != 'UTF8':
+                    raise ValueError('Supplement database or encoding differs from the original audit')
+                result.update(database=database, snapshot_at=str(timestamp), transaction_read_only=readonly,
+                              transaction_isolation=isolation)
+                for (raw_evidence,) in local.execute('SELECT evidence FROM exceptions ORDER BY table_name,name,row_id'):
+                    if time.monotonic() - started > max_snapshot_seconds:
+                        timed_out = True
+                        break
+                    original = json.loads(raw_evidence)
+                    table, name, row_id = original['table'], original['name'], original['id']
+                    event = {'kind': 'json_compatibility_exception', 'table': table, 'name': name, 'id': row_id,
+                             'original_wire_sha256': original['wire_sha256'],
+                             'original_wire_bytes': original['wire_bytes'], 'raw_matches_original': False,
+                             'json_standard_valid': None, 'application_json_valid': None}
+                    where = 'name=%s' if table == 'app_kv_store' else 'name=%s AND id=%s'
+                    args = (max_document_bytes, name) if row_id is None else (max_document_bytes, name, row_id)
+                    cur.execute('SELECT octet_length(payload),pg_column_size(payload),'
+                                'CASE WHEN octet_length(payload)<=%s THEN payload END FROM ' + table +
+                                ' WHERE ' + where, args)
+                    found = cur.fetchone()
+                    if found is None:
+                        record({**event, 'status': 'MISSING_ORIGINAL_EXCEPTION'})
+                        continue
+                    wire, native, raw = found
+                    event.update(wire_bytes=wire, native_value_bytes=native)
+                    if raw is None:
+                        record({**event, 'status': 'INCOMPLETE_OVERSIZED'})
+                        continue
+                    checksum = sha256(raw.encode('utf-8')).hexdigest()
+                    event['wire_sha256'] = checksum
+                    if wire != original['wire_bytes'] or checksum != original['wire_sha256']:
+                        record({**event, 'status': 'RAW_SOURCE_CHANGED'})
+                        continue
+                    event['raw_matches_original'] = True
+                    try:
+                        json.loads(raw, parse_constant=_reject_constant)
+                        event['json_standard_valid'] = True
+                    except (ValueError, RecursionError) as exc:
+                        event.update(json_standard_valid=False, standard_error_type=type(exc).__name__)
+                    try:
+                        # Use the actual default application decoder as well as
+                        # the instrumented decoder; do not infer compatibility
+                        # merely from finding a token in a SQL text search.
+                        json.loads(raw)
+                        event['application_json_valid'] = True
+                    except (ValueError, RecursionError) as exc:
+                        record({**event, 'status': 'UNPARSEABLE_APPLICATION_JSON',
+                                'application_json_valid': False, 'application_error_type': type(exc).__name__})
+                        continue
+                    if event['json_standard_valid']:
+                        record({**event, 'status': 'ORIGINAL_FAILURE_NOT_REPRODUCED'})
+                        continue
+                    row_tokens, row_nodes = Counter(), Counter()
+                    def parse_constant(value):
+                        row_tokens[value] += 1
+                        return _NONSTANDARD_MARKERS[value]
+                    try:
+                        value = json.loads(raw, parse_constant=parse_constant, object_pairs_hook=_JsonObjectMembers)
+                        for node in _nonstandard_nodes(value):
+                            if time.monotonic() - started > max_snapshot_seconds:
+                                raise _SnapshotDeadline()
+                            row_nodes[node['classification']] += 1
+                            private_event = {'kind': 'nonstandard_json_node', 'table': table, 'name': name,
+                                             'id': row_id, 'wire_sha256': checksum, **node}
+                            coverage.update(json.dumps(private_event, ensure_ascii=True, sort_keys=True,
+                                                       separators=(',', ':')).encode())
+                            coverage.update(b'\n')
+                            emit(private_event)
+                        del value
+                    except _SnapshotDeadline:
+                        record({**event, 'status': 'INCOMPLETE_PATH_AUDIT'})
+                        timed_out = True
+                        break
+                    except (ValueError, RecursionError) as exc:
+                        record({**event, 'status': 'INCOMPLETE_PATH_AUDIT', 'path_error_type': type(exc).__name__})
+                        continue
+                    if not row_tokens or row_tokens != row_nodes:
+                        record({**event, 'status': 'NONSTANDARD_EXPLANATION_INCOMPLETE'})
+                        continue
+                    event.update(status='PREEXISTING_NONSTANDARD_JSON_CONSTANTS',
+                                 constant_tokens=dict(row_tokens), constant_nodes=dict(row_nodes),
+                                 raw_object_member_paths_complete=True)
+                    tokens.update(row_tokens)
+                    nodes.update(row_nodes)
+                    record(event)
+                    del raw
+    complete = (not timed_out and result['rows'] == expected and result['matched_raw_sha256_rows'] == expected
+                and result['application_json_valid_rows'] == expected
+                and statuses.get('PREEXISTING_NONSTANDARD_JSON_CONSTANTS', 0) == expected)
+    result.update(status='WHOLE_DATASET_AUDITED_WITH_PREEXISTING_NONSTANDARD_JSON' if complete else 'INCOMPLETE',
+                  exception_classifications=dict(statuses), unvisited_exception_rows=expected-result['rows'],
+                  constant_tokens=dict(tokens), constant_nodes=dict(nodes),
+                  supplement_coverage_sha256=coverage.hexdigest(),
+                  whole_dataset_application_json_valid_rows=(original_summary['valid_json_rows'] + expected)
+                  if complete else None)
+    return result
