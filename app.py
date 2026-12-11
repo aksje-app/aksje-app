@@ -12119,7 +12119,6 @@ def render_auto_test_lab_control_center_v18536():
             st.session_state.setdefault("latest_shared_rankings_v1863br", {})["Auto Test Lab"] = result.get("shared_ranking")
         try:
             storage = get_storage_service()
-            storage.write_json("auto_test_lab/latest.json", result)
             if result.get("shared_ranking"):
                 storage.write_json("auto_test_lab/latest_shared_ranking.json", result.get("shared_ranking"))
             storage.append_jsonl("auto_test_lab/history.jsonl", result)
@@ -13061,7 +13060,6 @@ def render_auto_test_lab_fund_mode_v18543():
         if store_result:
             try:
                 storage = get_storage_service()
-                storage.write_json("auto_test_lab/fund_latest.json", result)
                 storage.append_jsonl("auto_test_lab/fund_history.jsonl", result)
                 result["storage_backend"] = storage.backend()
             except Exception as exc:

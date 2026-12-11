@@ -1,0 +1,26 @@
+services:
+  - type: cron
+    name: aksje-app-diagnostic-retention
+    autoDeployTrigger: "off"
+    runtime: python
+    plan: starter
+    region: ohio
+    schedule: "11,21,41,51 * * * *"
+    buildCommand: python -m pip install --disable-pip-version-check --no-cache-dir "psycopg2-binary==2.9.12"
+    startCommand: timeout --signal=TERM --kill-after=3s 60s python tools/diagnostic_retention_worker.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.13
+      - key: APP_ENVIRONMENT
+        value: "production"
+      - key: STORAGE_MODE
+        value: "postgres"
+      - key: ALLOW_LOCAL_STORAGE_FALLBACK
+        value: "false"
+      - key: DATABASE_URL
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: DATABASE_URL
+      - key: DIAGNOSTIC_RETENTION_APPLY
+        sync: false

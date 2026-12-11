@@ -159,11 +159,15 @@ def append_event(key: str, path: Path, row: Mapping[str, Any]) -> None:
 
 
 def read_events(key: str, path: Path, limit: int = 500) -> list[dict[str, Any]]:
-    rows = list(_repositories().events.list(key, limit=limit) or [])
+    repository = _repositories().events
+    rows = list(repository.list(key, limit=limit) or [])
     if rows:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row, ensure_ascii=False, default=str) + "\n" for row in rows), encoding="utf-8")
         return rows
+    from services.diagnostic_retention import STREAMS
+    if key in STREAMS and authoritative_postgres(repository.storage):
+        return []
     if not path.exists():
         return []
     local: list[dict[str, Any]] = []
