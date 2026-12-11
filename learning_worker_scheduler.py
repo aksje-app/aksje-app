@@ -34,11 +34,11 @@ def run():
     return {'status': status}
 
 
-def preflight():
+def preflight(storage=None):
     """Read-only technical acceptance for a candidate Render worker."""
     from learning_weekly_runtime import shadow_mode
-    from services.production_restart import selected
-    from services.storage_service import get_storage_service
+    from services.production_restart import selected_snapshot
+    from services.storage_service import StorageService
 
     if os.getenv('APP_ENVIRONMENT') != 'production' or not shadow_mode():
         raise ValueError('Produksjonssjekken krever aktiv Shadow Mode')
@@ -47,21 +47,39 @@ def preflight():
     missing = [key for key in required if not os.getenv(key)]
     if missing:
         raise ValueError('Mangler Render-konfigurasjon: ' + ', '.join(missing))
-    storage = get_storage_service()
+    storage = storage or StorageService(initialize_schema=False)
     if not storage.using_postgres() or storage.allow_local_fallback:
         raise ValueError('Produksjonssjekken krever PostgreSQL uten lokal fallback')
-    chosen = selected('autonomy', storage=storage, require_running=False)
-    if not chosen:
-        raise ValueError('Mangler autoritativ NOK-journal for Autonomi')
-    return {'status': 'READY', 'mode': 'SHADOW',
-            'journal_events': len(chosen['bundle']['accounts']['autonomy']['events'])}
+    with selected_snapshot('autonomy', storage=storage) as chosen:
+        if not chosen:
+            raise ValueError('Mangler autoritativ NOK-journal for Autonomi')
+        return {'status': 'READY', 'mode': 'SHADOW',
+                'journal_events': len(chosen['bundle']['accounts']['autonomy']['events'])}
 
 
 if __name__ == '__main__':
     preflight_only = os.getenv('LEARNING_2_PREFLIGHT_ONLY', 'true').strip().lower() != 'false'
     if sys.argv[1:] == ['--preflight'] or (os.getenv('RENDER') == 'true' and preflight_only):
+        import resource
+        import signal
+        from time import monotonic, process_time
+
+        def preflight_timeout(*_args):
+            raise TimeoutError('Preflight exceeded worker wall budget')
+
+        for variable in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+            os.environ[variable] = '1'
+        resource.setrlimit(resource.RLIMIT_AS, (1280 * 1024**2,) * 2)
+        resource.setrlimit(resource.RLIMIT_CPU, (100, 105))
+        signal.signal(signal.SIGALRM, preflight_timeout)
+        signal.alarm(WALL_SECONDS)
+        start, cpu = monotonic(), process_time()
         try:
-            print(json.dumps(preflight()))
+            result = preflight()
+            result.update(wall_seconds=round(monotonic() - start, 2),
+                          cpu_seconds=round(process_time() - cpu, 2),
+                          max_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+            print(json.dumps(result))
         except (ValueError, OSError, KeyError) as exc:
             print(json.dumps({'status': 'BLOCKED', 'reason_type': type(exc).__name__}))
             raise SystemExit(1) from None

@@ -68,7 +68,7 @@ def _collect_day(chosen, day):
 
 def advance(service, *, now):
     """Save at most one closed UTC day, preserving gaps in the collection window."""
-    from services.production_restart import selected
+    from services.production_restart import selected_snapshot
 
     settings = service.read_json('controlled_learning/state.json', {}) or {}
     if settings.get('emergency_stop') or settings.get('enabled') is False:
@@ -94,14 +94,14 @@ def advance(service, *, now):
         attempts = state.get('attempts', 0) if state.get('attempt_day') == day.isoformat() else 0
         service.write_json(STATUS, {**state, 'attempt_day': day.isoformat(), 'attempts': attempts + 1})
         try:
-            chosen = selected('autonomy', storage=service, require_running=False)
+            with selected_snapshot('autonomy', storage=service) as chosen:
+                if not chosen:
+                    return {'status': 'WAITING_FOR_VERIFIED_NOK_JOURNAL'}
+                row = _collect_day(chosen, day)
         except (ValueError, OSError, KeyError) as exc:
             detail = {'status': 'JOURNALVERIFISERING_BLOKKERT', 'error': type(exc).__name__}
             service.write_json(STATUS, {**state, 'last_status': detail})
             return detail
-        if not chosen:
-            return {'status': 'WAITING_FOR_VERIFIED_NOK_JOURNAL'}
-        row = _collect_day(chosen, day)
 
     if not row.get('runs'):
         row['quality'] = 'UFULLSTENDIG'

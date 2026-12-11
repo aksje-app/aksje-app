@@ -110,10 +110,7 @@ def stage_history(service, packet, draft, *, now):
     return identity
 
 
-def _forward_receipts(service, day):
-    from services.production_restart import selected
-
-    chosen = selected('autonomy', storage=service, require_running=False)
+def _forward_receipts(chosen, day):
     if chosen is None:
         raise JournalNotReady('Ingen autoritativ NOK-journal er valgt')
     bundle = chosen['bundle']
@@ -136,7 +133,17 @@ def _forward_receipts(service, day):
 
 
 def verify_forward_journal(service, row, config, *, reviewed_sha256=None):
-    period_id, receipts = _forward_receipts(service, row['session'])
+    from contextlib import nullcontext
+    from services.production_restart import selected, selected_snapshot
+
+    view = (selected_snapshot('autonomy', storage=service) if service is not None and service.using_postgres()
+            else nullcontext(selected('autonomy', storage=service, require_running=False)))
+    with view as chosen:
+        return _match_forward_journal(chosen, row, config, reviewed_sha256)
+
+
+def _match_forward_journal(chosen, row, config, reviewed_sha256):
+    period_id, receipts = _forward_receipts(chosen, row['session'])
     cycles = row['cycles']
     if reviewed_sha256 and len(receipts) < len(cycles):
         raise JournalNotReady('Den valgte NOK-journalen mangler forventede kjøringer for handelsdagen')

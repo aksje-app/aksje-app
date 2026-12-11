@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -634,13 +635,13 @@ def test_prospective_days_keep_authoritative_references_and_are_not_admitted(tmp
     calls = []
     def selected(*args, **kwargs):
         calls.append(kwargs)
-        return chosen
-    monkeypatch.setattr(production_restart, 'selected', selected)
+        return nullcontext(chosen)
+    monkeypatch.setattr(production_restart, 'selected_snapshot', selected)
     assert advance(service, now=NOW)['status'] == 'COLLECTION_STARTED'
     assert advance(service, now=NOW + timedelta(days=1))['status'] == 'WAITING_FOR_CLOSED_DAY'
     assert advance(service, now=NOW + timedelta(days=2))['status'] == 'DAY_RECORDED'
     assert advance(service, now=NOW + timedelta(days=2))['status'] == 'WAITING_FOR_CLOSED_DAY'
-    assert len(calls) == 1 and calls[0]['require_running'] is False
+    assert len(calls) == 1 and calls[0]['storage'] is service
     row = service.read_json(PREFIX + '2026-12-14.json')
     assert row['quality'] == 'OBSERVERT'
     assert row['runs'][0]['request_sha256'] == digest(execution)
@@ -656,7 +657,7 @@ def test_prospective_collector_preserves_expired_day_without_selecting_later_inp
     from services import production_restart
     service = StorageService(tmp_path, mode='local', database_url='')
     assert advance(service, now=NOW)['status'] == 'COLLECTION_STARTED'
-    monkeypatch.setattr(production_restart, 'selected', lambda *a, **kw: pytest.fail('Expired day must not scan journal'))
+    monkeypatch.setattr(production_restart, 'selected_snapshot', lambda *a, **kw: pytest.fail('Expired day must not scan journal'))
     result = advance(service, now=NOW + timedelta(days=16))
     assert result['quality'] == 'UFULLSTENDIG'
     assert service.read_json(PREFIX + '2026-12-14.json')['issues'] == ['UTLØPT_INNSAMLINGSFRIST']
@@ -665,7 +666,7 @@ def test_prospective_collector_preserves_expired_day_without_selecting_later_inp
 
 def test_shadow_preflight_requires_verified_production_route(tmp_path, monkeypatch):
     import learning_worker_scheduler as worker
-    from services import production_restart, storage_service
+    from services import production_restart
 
     monkeypatch.setenv('APP_ENVIRONMENT', 'production')
     monkeypatch.setenv('LEARNING_2_MODE', 'governed')
@@ -679,14 +680,13 @@ def test_shadow_preflight_requires_verified_production_route(tmp_path, monkeypat
                 'NOK_APPROVAL_CERT_SHA256', 'PUSHOVER_APP_TOKEN', 'PUSHOVER_USER_KEY', 'REPORT_PUBLIC_BASE_URL'):
         monkeypatch.setenv(key, 'fixture')
     service = StorageService(tmp_path, mode='local', database_url='')
-    monkeypatch.setattr(storage_service, 'get_storage_service', lambda: service)
     with pytest.raises(ValueError, match='PostgreSQL'):
-        worker.preflight()
+        worker.preflight(service)
     monkeypatch.setattr(service, 'using_postgres', lambda: True)
     monkeypatch.setattr(service, 'allow_local_fallback', False)
-    monkeypatch.setattr(production_restart, 'selected', lambda *a, **kw: None)
+    monkeypatch.setattr(production_restart, 'selected_snapshot', lambda *a, **kw: nullcontext(None))
     with pytest.raises(ValueError, match='autoritativ'):
-        worker.preflight()
+        worker.preflight(service)
     bundle = {'accounts': {'autonomy': {'events': [{}]}}}
-    monkeypatch.setattr(production_restart, 'selected', lambda *a, **kw: {'bundle': bundle})
-    assert worker.preflight() == {'status': 'READY', 'mode': 'SHADOW', 'journal_events': 1}
+    monkeypatch.setattr(production_restart, 'selected_snapshot', lambda *a, **kw: nullcontext({'bundle': bundle}))
+    assert worker.preflight(service) == {'status': 'READY', 'mode': 'SHADOW', 'journal_events': 1}

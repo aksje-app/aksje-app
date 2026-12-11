@@ -837,3 +837,20 @@ def test_related_views_do_not_cross_selected_periods(ready):
     with scope():
         assert routing.view('super_portfolio',storage=pg)['status']=='ACTIVE'
         assert cached_account_view('paper',storage=pg) is None
+
+
+def test_learning_snapshot_verifies_signed_bundle_without_writes(ready, monkeypatch):
+    r = ready
+    activate(r, 'autonomy')
+    period = r['bundle']['period_id']
+    keys = [restart._key(period), control.route_key('autonomy')]
+    before = r['pg'].json_row_versions(keys)
+    with control.selected_snapshot('autonomy', storage=r['pg']) as selected:
+        assert selected['bundle']['period_id'] == period
+        assert selected['approval']['family'] == 'autonomy'
+    assert r['pg'].json_row_versions(keys) == before
+    monkeypatch.setenv('NOK_APPROVAL_CERTIFICATE', str(r['root'] / 'missing-certificate.pem'))
+    with pytest.raises(FileNotFoundError):
+        with control.selected_snapshot('autonomy', storage=r['pg']):
+            pytest.fail('Missing certificate must prevent journal access')
+    assert r['pg'].json_row_versions(keys) == before
