@@ -4,6 +4,14 @@ This is a code dependency audit of the PR branch. It is not evidence that the
 production documents are duplicates. The complete database audits produce that
 separate evidence, including mismatches and missing records.
 
+The [current production handoff](database_optimization_phase2_production.md)
+tracks rollout and execution status. The [complete restoration repository
+audit](evidence/pr234/restore_repository_audit_20261211.json), measured on
+11 December 2026 at 19:45:24 UTC, now covers all seven arrays and all individual
+documents in those namespaces: 87,669 aggregate elements are all `legacy_only`,
+and 509,207 individual documents were validated. The arrays must remain; their
+removal is not part of this optimization.
+
 ## Required data and sources
 
 | Store | Writers | Consumers and retained meaning | Safe storage change |
