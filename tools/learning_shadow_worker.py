@@ -26,6 +26,7 @@ def weekly():
     os.environ["LEARNING_WORKER_PHASE_LOG_ONLY"] = "1"
     import json
     import resource
+    from datetime import datetime, timezone
     resource.setrlimit(resource.RLIMIT_AS, (1280 * 1024**2, 1280 * 1024**2))
     resource.setrlimit(resource.RLIMIT_CPU, (100, 105))
     from learning_weekly_runtime import run, worker_lock
@@ -42,10 +43,13 @@ def weekly():
         observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
         intake = {}
         if process_time() < 35:
-            from learning_source_intake import journal_readiness
+            from learning_source_intake import advance_forward_queue, journal_readiness
             from learning_source_replay import JOURNAL_STATUS, advance_one
             try:
-                intake = advance_one(service)
+                queued = advance_forward_queue(service, now=datetime.now(timezone.utc))
+                intake = advance_one(service) if process_time() < 35 else {}
+                if queued:
+                    intake['forward_queue'] = queued
                 readiness = journal_readiness(service)
                 previous = service.read_json(JOURNAL_STATUS, {}) or {}
                 if (previous.get('status'), previous.get('source_event_sha256')) != (

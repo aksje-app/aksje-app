@@ -185,6 +185,10 @@ services:
         sync: false
       - key: NOK_DEPLOYMENT_ID
         sync: false
+      - key: NOK_APPROVAL_CERTIFICATE
+        sync: false
+      - key: NOK_APPROVAL_CERT_SHA256
+        sync: false
       - key: PUSHOVER_APP_TOKEN
         sync: false
       - key: PUSHOVER_USER_KEY

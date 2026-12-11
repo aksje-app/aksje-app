@@ -126,7 +126,7 @@ def register_evidence_locked(service, parameter, receipt, *, expected=None):
         service.mutate_json(INPUTS, update, default={})
     return key
 
-def assess(parameter, config, strategy_id, key, receipt, now, *, history=None):
+def assess(parameter, config, strategy_id, key, receipt, now, *, history=None, campaign=None):
     spec = PARAMETERS[parameter]
     values = spec.candidates(config[parameter])
     result = {'parameter': parameter, 'label': spec.label, 'before': config[parameter],
@@ -149,8 +149,12 @@ def assess(parameter, config, strategy_id, key, receipt, now, *, history=None):
                 or history.get('strategy_id') != strategy_id):
             return {**result, 'status': 'MANGLER DATAGRUNNLAG',
                     'reason': 'Historisk bevisreferanse kan ikke verifiseres.'}
-        shadow_start = receipt.get('shadow_frozen_at')
-        if shadow_start and any(at(row['observed_at']) <= at(shadow_start) for row in receipt['shadow_rows']):
+        from learning_source_replay import journal_shadow_matches
+        if not journal_shadow_matches(receipt, history, campaign):
+            return {**result, 'status': 'MANGLER DATAGRUNNLAG',
+                    'reason': 'Skyggetesten krever de låste handelsdagene fra den verifiserte NOK-journalen.'}
+        shadow_start = receipt['shadow_frozen_at']
+        if any(at(row['observed_at']) <= at(shadow_start) for row in receipt['shadow_rows']):
             return {**result, 'status': 'MANGLER DATAGRUNNLAG',
                     'reason': 'Skyggeøktene ble observert før fremoverplanen ble låst.'}
         raw_rows = [*history['rows'], *receipt['shadow_rows']]
@@ -233,6 +237,8 @@ def run(service, *, now=None, deadline=45):
         _state_update(service, job={**checkpoint, 'status': 'STALE_PROFILE'})
         return {'status': 'STALE_PROFILE'}
     config_sha256 = checksum(config)
+    from learning_source_intake import active_campaign
+    campaign = active_campaign(service)
     for parameter in PARAMETERS:
         if parameter in checkpoint['rows']:
             continue
@@ -249,7 +255,7 @@ def run(service, *, now=None, deadline=45):
             receipt = service.read_json(key) if key and key.startswith(ROOT + 'evidence/') else None
             history_key = (receipt or {}).get('history_key')
             history = service.read_json(history_key) if history_key and history_key.startswith(ROOT + 'evidence/') else None
-            row = assess(parameter, config, strategy, key, receipt, now, history=history)
+            row = assess(parameter, config, strategy, key, receipt, now, history=history, campaign=campaign)
         checkpoint['rows'][parameter] = row
         _state_update(service, job=checkpoint)
 

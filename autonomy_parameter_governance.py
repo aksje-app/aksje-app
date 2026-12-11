@@ -302,6 +302,8 @@ def decide_learning_evidence(parameter, evidence_key, decision, *, actor, confir
     from learning_evidence import at
     from learning_experiments import checksum
     from learning_parameter_registry import PARAMETERS
+    from learning_source_intake import active_campaign
+    from learning_source_replay import journal_shadow_matches
     from learning_weekly_runtime import INPUTS, STATE, dataset_key, production_profile, worker_lock
 
     if not actor or decision not in {'APPROVE', 'REJECT', 'DEFER'}:
@@ -323,7 +325,10 @@ def decide_learning_evidence(parameter, evidence_key, decision, *, actor, confir
         raise ValueError('Testen er utdatert eller mangler kvalifisert evidens')
     active_key = (service.read_json(INPUTS, {}) or {}).get(parameter)
     receipt = service.read_json(active_key) if active_key and active_key == evidence_key else None
-    if not receipt or dataset_key(receipt) != evidence_key or not receipt.get('shadow_packet_sha256'):
+    history_key = (receipt or {}).get('history_key')
+    history = service.read_json(history_key) if history_key else None
+    if (not receipt or dataset_key(receipt) != evidence_key or not history or dataset_key(history) != history_key
+            or not journal_shadow_matches(receipt, history, active_campaign(service))):
         raise ValueError('Kildereferansen er endret, mangler eller kan ikke verifiseres')
     before, after = item['before'], item['after']
     if current.get(parameter) != before or after not in PARAMETERS[parameter].candidates(before):

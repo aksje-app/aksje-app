@@ -33,6 +33,20 @@ def forward_calendar(markets, after):
     return window
 
 
+def journal_shadow_matches(receipt, history, campaign):
+    """Require the frozen calendar and the active campaign's admitted journal sources."""
+    if not campaign or not history or not receipt.get('shadow_frozen_at'):
+        return False
+    if (receipt.get('campaign_id') != campaign['id'] or history.get('campaign_id') != campaign['id']
+            or history.get('history_packet_sha256') != checksum(campaign['history'])
+            or at(receipt['shadow_frozen_at']) < at(history['frozen_at'])):
+        return False
+    dates = forward_calendar(campaign['markets'], receipt['shadow_frozen_at'])
+    keys = [campaign['forward'].get(day) for day in dates]
+    return (all(keys) and [row['session'] for row in receipt['shadow_rows']] == dates
+            and receipt.get('shadow_packet_sha256') == checksum(keys))
+
+
 def _save(service, progress, status, **detail):
     progress['summary'] = {'status': status, **detail}
     size = len(json.dumps(progress, ensure_ascii=False).encode())
@@ -88,7 +102,8 @@ def _select_task(service, progress, campaign, config, state, inputs):
             continue
         prior_key = inputs.get(name)
         prior = _receipt_metadata(service, progress, name, prior_key) if prior_key else None
-        if prior and prior.get('strategy_id') == campaign['strategy_id'] and prior.get('config_sha256') == campaign['config_sha256']:
+        if (prior and prior.get('strategy_id') == campaign['strategy_id']
+                and prior.get('config_sha256') == campaign['config_sha256'] and prior.get('campaign_id') == campaign['id']):
             continue
         return {'parameter': name, 'phase': 'history', 'expected_key': prior_key,
                 'part': 0, 'rows': [], 'sensitivity': []}, waiting

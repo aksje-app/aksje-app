@@ -98,10 +98,12 @@ def render_learning_control_center(namespace='learning', *, service=None):
                             st.rerun()
                         except (ValueError, PermissionError, RuntimeError) as exc:
                             st.error(str(exc))
+    from learning_source_intake import QUEUE_STATUS
     from learning_source_replay import JOURNAL_STATUS, SUMMARY
     intake = service.read_json(SUMMARY, {}) or {}
     journal = service.read_json(JOURNAL_STATUS, {}) or {}
-    if intake or journal:
+    queue = service.read_json(QUEUE_STATUS, {}) or {}
+    if intake or journal or queue:
         with st.expander('Kildegrunnlag og løpende skyggetesting'):
             if journal.get('last_decision_at'):
                 st.caption(f'Siste journalførte beslutning {journal["last_decision_at"]}')
@@ -110,6 +112,10 @@ def render_learning_control_center(namespace='learning', *, service=None):
             for name, pending in intake.get('waiting', {}).items():
                 st.write(f'{PARAMETERS[name].label} · {pending["received"]} av 40 økter · '
                          f'Neste manglende handelsdag {pending["next_missing"]}')
+            if queue:
+                st.caption(f'{queue["pending"]} kildedager venter på journalverifisering')
+                for day, reason in queue['blocked'].items():
+                    st.write(f'{day} · {reason}')
             for batch, reason in intake.get('blocked', {}).items():
                 st.write(f'{batch} · {reason}')
     with st.expander('Parametere som trenger nye datakilder'):

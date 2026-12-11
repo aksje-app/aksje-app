@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.update(OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1')
 
 
-def verify_sources(sessions, directory):
+def verify_sources(sessions, directory, *, supplemental=False, production_intake=False):
     references = {digest for row in sessions for digest in row['source_refs'].values()}
     if len(references) > 2000:
         raise ValueError('For mange kildereferanser')
@@ -28,18 +28,32 @@ def verify_sources(sessions, directory):
             raise ValueError('Kildedokument samsvarer ikke med manifestet')
     import json
     from learning_experiments import checksum
+    from learning_source_intake import compact_forward_row
+    contract = 'learning-2/decision-source-v2' if production_intake else 'learning-2/decision-source-v1'
+    reviewed = {}
     for row in sessions:
         decision_digest = row['source_refs']['decision_inputs']
         if decision_digest not in decision_sources:
             document = json.loads((directory / decision_digest).read_bytes())
-            if document.get('contract') != 'learning-2/decision-source-v1':
+            if document.get('contract') not in {contract, 'learning-2/decision-source-v2'}:
                 raise ValueError('Mangler versjonert beslutningsmanifest')
             decision_sources[decision_digest] = document['sessions']
         expected = decision_sources[decision_digest].get(row['session'])
+        fingerprint = (expected or {}).get('cycle_data_sha256', '')
         if (not expected or expected.get('cycle_times') != row['expected_cycle_times']
-                or expected.get('cycle_data_sha256') != checksum(row['cycles'])
+                or len(fingerprint) != 64 or any(c not in '0123456789abcdef' for c in fingerprint)
+                or (not supplemental and fingerprint != checksum(row['cycles']))
                 or expected.get('coverage') != row['coverage']):
             raise ValueError('Beslutningsbanen samsvarer ikke med det verifiserte kildemanifestet')
+        if production_intake:
+            compact = row if supplemental else compact_forward_row(row)
+            # Exclude the manifest's own hash from the normalized envelope.
+            envelope = {**compact, 'source_refs': {role: value for role, value in compact['source_refs'].items()
+                                                    if role != 'decision_inputs'}}
+            if expected.get('envelope_sha256') != checksum(envelope):
+                raise ValueError('Øktens øvrige kilder, avgrensninger eller supplement avviker fra manifestet')
+        reviewed[row['session']] = fingerprint
+    return reviewed
 
 
 def main():
@@ -58,6 +72,8 @@ def main():
     parser.add_argument('sources', type=Path, help='Directory of immutable, reviewed source documents named by SHA-256')
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
+    if args.phase == 'shadow' and args.publish:
+        parser.error('Skyggeresultater publiseres bare av arbeideren etter verifisering mot NOK-journalen.')
     resource.setrlimit(resource.RLIMIT_AS, (1280 * 1024**2, 1280 * 1024**2))
     resource.setrlimit(resource.RLIMIT_CPU, (240, 245))
     service = get_storage_service()

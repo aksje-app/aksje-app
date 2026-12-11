@@ -191,7 +191,20 @@ def test_governance_has_no_automatic_mutation_and_old_endpoint_cannot_bypass(tmp
     monkeypatch.setattr(governance, 'snapshot', lambda: service.read_json(governance.KEY))
     monkeypatch.setattr(governance, 'now', lambda: NOW)
     service.write_json(governance.KEY, profile)
-    receipt = {'shadow_packet_sha256': 'source-fixture'}
+    from learning_source_intake import INDEX
+    from learning_source_replay import forward_calendar
+    frozen = NOW - timedelta(days=70)
+    days = forward_calendar(['NORGE'], frozen.isoformat())
+    sources = {day: f'sources/{day}.json' for day in days}
+    campaign = {'id': 'reviewed-campaign', 'markets': ['NORGE'], 'history': ['sources/history.json'],
+                'forward': sources}
+    history = {'campaign_id': campaign['id'], 'history_packet_sha256': checksum(campaign['history']),
+               'frozen_at': frozen.isoformat()}
+    history_key = runtime.dataset_key(history)
+    service.write_json(INDEX, {'campaign': campaign})
+    service.write_json(history_key, history)
+    receipt = {'history_key': history_key, 'campaign_id': campaign['id'], 'shadow_frozen_at': frozen.isoformat(),
+               'shadow_rows': [{'session': day} for day in days], 'shadow_packet_sha256': checksum(list(sources.values()))}
     key = runtime.dataset_key(receipt)
     service.write_json(key, receipt)
     service.write_json(runtime.INPUTS, {'maximum_position_pct': key})
@@ -204,7 +217,16 @@ def test_governance_has_no_automatic_mutation_and_old_endpoint_cannot_bypass(tmp
     decide = governance.decide_learning_evidence
     with pytest.raises(PermissionError):
         decide('maximum_position_pct', row['evidence_key'], 'APPROVE', actor='operator')
-    record = decide('maximum_position_pct', row['evidence_key'], 'DEFER', actor='operator')
+    unbound = {**receipt, 'shadow_rows': receipt['shadow_rows'][1:]}
+    unbound_key = runtime.dataset_key(unbound)
+    service.write_json(unbound_key, unbound)
+    service.write_json(runtime.INPUTS, {'maximum_position_pct': unbound_key})
+    service.write_json(STATE, {'latest': {'rows': {'maximum_position_pct': {**row, 'evidence_key': unbound_key}}}})
+    with pytest.raises(ValueError, match='Kildereferansen'):
+        decide('maximum_position_pct', unbound_key, 'APPROVE', actor='operator', confirmed=True)
+    service.write_json(runtime.INPUTS, {'maximum_position_pct': key})
+    service.write_json(STATE, {'latest': {'rows': {'maximum_position_pct': row}}})
+    record = decide('maximum_position_pct', key, 'DEFER', actor='operator')
     assert service.read_json(governance.KEY)['maximum_position_pct'] == 3.0
     with pytest.raises(ValueError):
         governance.decide(record['proposal_id'], 'APPROVE', actor='operator', confirmed=True)
@@ -476,6 +498,12 @@ def test_forward_source_requires_exact_journal_inputs_and_complete_run_sequence(
     assert verify_forward_journal(None, row, config)['events'] == [{'sequence': 4, 'sha256': 'journal-hash'}]
     with pytest.raises(ValueError, match='ikke alle'):
         verify_forward_journal(None, {**row, 'cycles': []}, config)
+    from learning_source_intake import compact_forward_row
+    compact = compact_forward_row(row)
+    hydrated, provenance = verify_forward_journal(None, compact, config, reviewed_sha256=checksum(row['cycles']))
+    assert hydrated == row and provenance['period_id'] == 'active'
+    with pytest.raises(ValueError, match='kildemanifestet'):
+        verify_forward_journal(None, compact, config, reviewed_sha256='a' * 64)
     cycle['quotes']['TEST']['price'] = 101
     with pytest.raises(ValueError, match='avviker'):
         verify_forward_journal(None, row, config)
@@ -507,3 +535,72 @@ def test_compact_forward_document_restores_exact_immutable_journal_input(monkeyp
     request['evidence']['TEST']['price'] = 102
     with pytest.raises(ValueError, match='avviker'):
         restore_forward_cycles(None, stored)
+
+
+@pytest.mark.parametrize('backend', ['local', 'postgres'])
+def test_reviewed_forward_queue_retries_without_recopying_and_expires(tmp_path, monkeypatch, request, backend):
+    import learning_source_intake as intake
+    service = request.getfixturevalue('pg') if backend == 'postgres' else StorageService(
+        tmp_path, mode='local', database_url='')
+    config = {'minimum_investment_score': 73}
+    campaign = {'id': 'campaign', 'strategy_id': 'strategy', 'config_sha256': checksum(config),
+                'started_at': (NOW - timedelta(days=14)).isoformat(), 'forward': {}}
+    service.write_json(intake.INDEX, {'campaign': campaign})
+    monkeypatch.setattr(intake, 'production_profile', lambda _: (config, 'strategy'))
+    stamp = (NOW - timedelta(days=5)).isoformat()
+    day = stamp[:10]
+    row = {'session': day, 'observed_at': stamp, 'cycles': [{'decision_at': stamp, 'decision_inputs_at': {}}]}
+    source_hash = checksum(['reviewed cycle'])
+    token = intake.enqueue_forward(service, row, source_hash, now=NOW)
+    assert intake.enqueue_forward(service, row, source_hash, now=NOW) == token
+    calls = []
+
+    def verify(_service, source, selected_config, *, reviewed_sha256):
+        calls.append(reviewed_sha256)
+        assert source == row and selected_config == config
+        if len(calls) == 1:
+            raise intake.JournalNotReady('Venter på journal')
+        return {**row, 'cycles': [{'decision_at': stamp, 'quotes': {}}]}, {'events': [{'sequence': 2}]}
+
+    monkeypatch.setattr(intake, 'verify_forward_journal', verify)
+    monkeypatch.setattr(intake, '_prepare_forward', lambda row, journal, *args: {**row, 'journal': journal})
+    assert intake.advance_forward_queue(service, now=NOW) == 'WAITING_FOR_NOK_JOURNAL'
+    assert intake.advance_forward_queue(service, now=NOW + timedelta(hours=1)) is None
+    assert intake.advance_forward_queue(service, now=NOW + timedelta(hours=6)) == 'FORWARD_SOURCE_PUBLISHED'
+    assert calls == [source_hash, source_hash]
+    assert service.read_json(intake.QUEUE_STATUS)['pending'] == 0
+    assert intake.load_source(service, intake.active_campaign(service)['forward'][day])['journal']
+    missing = {**row, 'session': (NOW - timedelta(days=4)).date().isoformat()}
+    intake.enqueue_forward(service, missing, source_hash, now=NOW)
+    assert intake.advance_forward_queue(service, now=NOW + timedelta(days=14)) == 'FORWARD_SOURCE_BLOCKED'
+    assert 'utløp' in service.read_json(intake.QUEUE_STATUS)['blocked'][missing['session']]
+    assert calls == [source_hash, source_hash]
+
+
+def test_reviewed_source_envelope_covers_supplement_and_source_roles(tmp_path):
+    import hashlib
+    import json
+    from learning_source_intake import compact_forward_row
+    from tools.learning_replay_import import verify_sources
+
+    def save(document):
+        raw = json.dumps(document).encode()
+        key = hashlib.sha256(raw).hexdigest()
+        (tmp_path / key).write_bytes(raw)
+        return key
+
+    row = {'session': '2026-12-09', 'expected_cycle_times': ['stamp'],
+           'coverage': 'COMPLETE_NO_CORPORATE_ACTIONS', 'source_refs': {'universe': save({'universe': 'source'})},
+           'cycles': [{'decision_at': 'stamp', 'liquidity_shares': {'TEST': 10},
+                       'candidates': [{'ticker': 'TEST', 'decision_input_at': 'stamp'}], 'quotes': {}}]}
+    decision = save({'contract': 'learning-2/decision-source-v2', 'sessions': {row['session']: {
+        'cycle_times': ['stamp'], 'coverage': row['coverage'], 'cycle_data_sha256': checksum(row['cycles']),
+        'envelope_sha256': checksum(compact_forward_row(row)),
+    }}})
+    row['source_refs']['decision_inputs'] = decision
+    assert verify_sources([row], tmp_path, production_intake=True)[row['session']] == checksum(row['cycles'])
+    supplement = deepcopy(compact_forward_row(row))
+    verify_sources([supplement], tmp_path, supplemental=True, production_intake=True)
+    supplement['cycles'][0]['liquidity_shares']['TEST'] += 1
+    with pytest.raises(ValueError, match='avviker fra manifestet'):
+        verify_sources([supplement], tmp_path, supplemental=True, production_intake=True)

@@ -1,5 +1,5 @@
 """Content-addressed input admission and exact Autonomy journal matching."""
-from datetime import date
+from datetime import date, timedelta
 import json
 from services.economic_opening import digest
 from services.restart_payload_archive_values import LazyPayload
@@ -15,6 +15,15 @@ MAX_BYTES = 96 * 1024**2
 MAX_DOCUMENT = 4 * 1024**2
 MAX_FORWARD = 240
 MAX_DOCUMENTS = 1500
+QUEUE = ROOT + 'forward_queue.json'
+QUEUE_STATUS = ROOT + 'forward_queue_status.json'
+MAX_PENDING = 16
+QUEUE_LIFETIME = timedelta(days=14)
+
+
+class JournalNotReady(ValueError):
+    """The selected journal does not yet contain the requested trading day."""
+
 
 
 def _key(document):
@@ -101,15 +110,15 @@ def stage_history(service, packet, draft, *, now):
     return identity
 
 
-def verify_forward_journal(service, row, config):
+def _forward_receipts(service, day):
     from services.production_restart import selected
 
     chosen = selected('autonomy', storage=service, require_running=False)
     if chosen is None:
-        raise ValueError('Ingen autoritativ NOK-journal er valgt')
+        raise JournalNotReady('Ingen autoritativ NOK-journal er valgt')
     bundle = chosen['bundle']
     journal = bundle['accounts']['autonomy']['events']
-    session = date.fromisoformat(row['session'])
+    session = date.fromisoformat(day)
     receipts = []
     for event in journal:
         if event['kind'] not in {'STRATEGY_RUN', 'ECONOMIC_EVENT'}:
@@ -121,9 +130,19 @@ def verify_forward_journal(service, row, config):
         if event['kind'] == 'ECONOMIC_EVENT':
             raise ValueError('Økten inneholder en økonomisk hendelse som krever egen replay')
         receipts.append(event)
+    if not receipts:
+        raise JournalNotReady('Den valgte NOK-journalen har ingen kjøringer for handelsdagen')
+    return bundle['period_id'], receipts
+
+
+def verify_forward_journal(service, row, config, *, reviewed_sha256=None):
+    period_id, receipts = _forward_receipts(service, row['session'])
     cycles = row['cycles']
+    if reviewed_sha256 and len(receipts) < len(cycles):
+        raise JournalNotReady('Den valgte NOK-journalen mangler forventede kjøringer for handelsdagen')
     if len(receipts) != len(cycles):
         raise ValueError('Kildepakken dekker ikke alle de ordinære NOK-kjøringene i økten')
+    reconstructed = []
     for event, cycle in zip(receipts, cycles):
         receipt = event['payload']
         request = receipt['request']
@@ -132,22 +151,26 @@ def verify_forward_journal(service, row, config):
                 or at(request['at']) != at(cycle['decision_at'])):
             raise ValueError('Beslutningstid, konfigurasjon eller kontrollsum avviker fra NOK-journalen')
         evidence, original = _execution_inputs(request)
-        established = {candidate['ticker']: candidate['decision_input_at'] for candidate in original
-                       if 'decision_input_at' in candidate}
-        if any(candidate['ticker'] in established and candidate['decision_input_at'] != established[candidate['ticker']]
-               for candidate in cycle['candidates']):
-            raise ValueError('Tidsstemplet beslutningsgrunnlag avviker fra NOK-journalen')
-        original = [{k: v for k, v in candidate.items() if k != 'decision_input_at'} for candidate in original]
-        supplied = [{k: v for k, v in candidate.items() if k != 'decision_input_at'} for candidate in cycle['candidates']]
-        if checksum(evidence) != checksum(cycle['quotes']) or checksum(original) != checksum(supplied):
+        stamps = (cycle['decision_inputs_at'] if reviewed_sha256 else
+                  {candidate['ticker']: candidate['decision_input_at'] for candidate in cycle['candidates']})
+        compact = {key: value for key, value in cycle.items()
+                   if key not in {'quotes', 'candidates', 'decision_inputs_at'}}
+        complete = _complete_cycle(compact, stamps, evidence, original)
+        if not reviewed_sha256 and checksum(complete) != checksum(cycle):
             raise ValueError('Kandidater eller utførelsesdata avviker fra NOK-journalen')
+        reconstructed.append(complete)
+    if reviewed_sha256 and checksum(reconstructed) != reviewed_sha256:
+        raise ValueError('Beslutningsbanen avviker fra det gjennomgåtte kildemanifestet')
     references = []
     for event in receipts:
         reference = {'sequence': event['sequence'], 'sha256': event['hash']}
         if isinstance(event['payload'], LazyPayload):
             reference.update(payload=dict(event['payload'].reference), previous_hash=event['previous_hash'])
         references.append(reference)
-    return {'period_id': bundle['period_id'], 'events': references}
+    journal = {'period_id': period_id, 'events': references}
+    if reviewed_sha256:
+        return {**row, 'cycles': reconstructed}, journal
+    return journal
 
 
 def _execution_inputs(request):
@@ -160,18 +183,33 @@ def _execution_inputs(request):
     return evidence, original
 
 
-def _forward_document(row, journal):
-    if not journal['events'] or not all('payload' in event for event in journal['events']):
-        return {**row, 'journal': journal}
-    # Keep only reviewed supplemental data. The archived settlement request
-    # already contains the complete, immutable candidates and quotes.
+def _complete_cycle(cycle, stamps, quotes, candidates):
+    if set(stamps) != {candidate['ticker'] for candidate in candidates}:
+        raise ValueError('Kandidatgrunnlaget avviker fra NOK-journalen')
+    if any('decision_input_at' in candidate and candidate['decision_input_at'] != stamps[candidate['ticker']]
+           for candidate in candidates):
+        raise ValueError('Tidsstemplet beslutningsgrunnlag avviker fra NOK-journalen')
+    return {
+        **cycle, 'quotes': quotes,
+        'candidates': [{**candidate, 'decision_input_at': stamps[candidate['ticker']]} for candidate in candidates],
+    }
+
+
+def compact_forward_row(row):
     cycles = []
     for cycle in row['cycles']:
         compact = {key: value for key, value in cycle.items() if key not in {'quotes', 'candidates'}}
         compact['decision_inputs_at'] = {candidate['ticker']: candidate['decision_input_at']
                                          for candidate in cycle['candidates']}
         cycles.append(compact)
-    return {**row, 'cycles': cycles, 'journal': journal, 'cycle_sha256': checksum(row['cycles'])}
+    return {**row, 'cycles': cycles}
+
+
+def _forward_document(row, journal):
+    if not journal['events'] or not all('payload' in event for event in journal['events']):
+        return {**row, 'journal': journal}
+    # The archived request already contains complete candidates and quotes.
+    return {**compact_forward_row(row), 'journal': journal, 'cycle_sha256': checksum(row['cycles'])}
 
 
 def restore_forward_cycles(service, row):
@@ -191,19 +229,14 @@ def restore_forward_cycles(service, row):
         if digest(event) != item['sha256']:
             raise ValueError('Kildereferansen avviker fra den verifiserte journalhendelsen')
         quotes, candidates = _execution_inputs(payload['request'])
-        stamps = cycle['decision_inputs_at']
-        cycles.append({
-            **{key: value for key, value in cycle.items() if key != 'decision_inputs_at'},
-            'quotes': quotes, 'candidates': [{**candidate, 'decision_input_at': stamps[candidate['ticker']]}
-                                             for candidate in candidates],
-        })
+        compact = {key: value for key, value in cycle.items() if key != 'decision_inputs_at'}
+        cycles.append(_complete_cycle(compact, cycle['decision_inputs_at'], quotes, candidates))
     if checksum(cycles) != row['cycle_sha256']:
         raise ValueError('Gjenopprettet beslutningsbane avviker fra det gjennomgåtte kildemanifestet')
     return {**row, 'cycles': cycles}
 
 
-def stage_forward(service, row, *, now):
-    """Publish one matured session after binding it to the authoritative ledger."""
+def _forward_campaign(service, row, now):
     config, strategy = production_profile(service)
     campaign = active_campaign(service)
     if not campaign or campaign['strategy_id'] != strategy or campaign['config_sha256'] != checksum(config):
@@ -212,26 +245,130 @@ def stage_forward(service, row, *, now):
         raise ValueError('Vent til hele UTC-handelsdagen er ferdig før journalbinding')
     if at(row['observed_at']) <= at(campaign['started_at']):
         raise ValueError('Skyggeøkten må være observert etter registrering av kildeplanen')
+    return config, campaign
+
+
+def _prepare_forward(row, journal, campaign, now):
     if {venue for cycle in row['cycles'] for venue in cycle['venues'].values()} - set(campaign['markets']):
         raise ValueError('Skyggeøkten ligger utenfor kildeplanens markeder')
     validate_sessions([row], now=now)
-    journal = verify_forward_journal(service, row, config)
-    document = _forward_document(row, journal)
-    key = _key(document)
+    return _forward_document(row, journal)
+
+
+def _commit_forward(service, campaign, document):
+    key, day = _key(document), document['session']
+    index = service.read_json(INDEX)
+    current = index['campaign']
+    if current['id'] != campaign['id']:
+        raise ValueError('Kildeplanen er endret under journalverifisering')
+    forward = current['forward']
+    if forward.get(day) == key:
+        return key
+    if day in forward or len(forward) >= MAX_FORWARD:
+        raise ValueError('Skyggeøkten er allerede låst eller lagerbudsjettet er nådd')
+    _publish(service, index, {**current, 'forward': {**forward, day: key}}, [document])
+    return key
+
+
+def stage_forward(service, row, *, now):
+    """Publish one matured session after binding it to the authoritative ledger."""
+    config, campaign = _forward_campaign(service, row, now)
+    document = _prepare_forward(row, verify_forward_journal(service, row, config), campaign, now)
     with worker_lock(service) as acquired:
         if not acquired:
             raise RuntimeError('Læringsarbeideren er aktiv')
-        index = service.read_json(INDEX)
-        current = index['campaign']
-        if current['id'] != campaign['id']:
-            raise ValueError('Kildeplanen er endret under journalverifisering')
-        forward = current['forward']
-        if forward.get(row['session']) == key:
-            return key
-        if row['session'] in forward or len(forward) >= MAX_FORWARD:
-            raise ValueError('Skyggeøkten er allerede låst eller lagerbudsjettet er nådd')
-        _publish(service, index, {**current, 'forward': {**forward, row['session']: key}}, [document])
-    return key
+        return _commit_forward(service, campaign, document)
+
+
+def enqueue_forward(service, row, reviewed_sha256, *, now):
+    """Queue supplemental evidence after the caller verifies the source manifest."""
+    if not row['cycles'] or set(row) & {'journal', 'cycle_sha256'}:
+        raise ValueError('Ugyldig supplerende kildedokument')
+    if any(set(cycle) & {'quotes', 'candidates'} for cycle in row['cycles']):
+        raise ValueError('Legg ved supplerende felt. Kandidater og kurser hentes fra NOK-journalen.')
+    with worker_lock(service) as acquired:
+        if not acquired:
+            raise RuntimeError('Læringsarbeideren er aktiv')
+        _, campaign = _forward_campaign(service, row, now)
+        day = row['session']
+        if day in campaign['forward']:
+            return campaign['forward'][day]
+        queue = service.read_json(QUEUE, {}) or {}
+        if queue.get('campaign_id') != campaign['id']:
+            queue = {'campaign_id': campaign['id']}
+        pending = queue.get('days', {})
+        item = {'row': row, 'reviewed_sha256': reviewed_sha256}
+        identity = checksum(item)
+        if pending.get(day, {}).get('id') == identity:
+            return identity
+        if len(pending) >= MAX_PENDING and day not in pending:
+            raise ValueError('Aktiv kildekø er full')
+        pending = {**pending, day: {**item, 'id': identity, 'queued_at': now.isoformat()}}
+        if len(json.dumps(pending, ensure_ascii=False).encode()) > MAX_DOCUMENT:
+            raise ValueError('Aktiv kildekø overskrider størrelsesbudsjettet')
+        blocked = {date: reason for date, reason in queue.get('blocked', {}).items() if date != day}
+        _save_queue(service, {**queue, 'days': pending}, blocked, day, 'FORWARD_SOURCE_QUEUED')
+    return identity
+
+
+def advance_forward_queue(service, *, now):
+    """Process one reviewed day under the worker lock and bound retry lifetime."""
+    queue = service.read_json(QUEUE, {}) or {}
+    pending = queue.get('days') or {}
+    if not pending:
+        return None
+    settings = service.read_json('controlled_learning/state.json', {}) or {}
+    if settings.get('emergency_stop') or settings.get('enabled') is False:
+        return None
+    for day, item in sorted(pending.items()):
+        if not item.get('retry_at') or at(item['retry_at']) <= now:
+            break
+    else:
+        return None
+    failures = dict(queue.get('blocked', {}))
+    attempts = item.get('attempts', 0)
+    # Persist the claim before touching the journal. A killed process leaves a
+    # retryable item, with an upper bound on repeat timeouts.
+    pending[day] = {**item, 'attempts': attempts + 1}
+    service.write_json(QUEUE, {**queue, 'days': pending})
+    try:
+        config, campaign = _forward_campaign(service, item['row'], now)
+        if campaign['id'] != queue['campaign_id']:
+            raise ValueError('Produksjonsprofilen er endret. Kilden må knyttes til en ny kildeplan.')
+        if day not in campaign['forward']:
+            if attempts >= 2:
+                raise ValueError('Journalverifisering ble avbrutt to ganger. Kontroller arbeiderens ressursbruk.')
+            if now - at(item['queued_at']) >= QUEUE_LIFETIME:
+                raise ValueError('Kildeoppføringen utløp. Kontroller journal og send ny gjennomgått kilde.')
+            row, journal = verify_forward_journal(service, item['row'], config,
+                                                  reviewed_sha256=item['reviewed_sha256'])
+            document = _prepare_forward(row, journal, campaign, now)
+            _commit_forward(service, campaign, document)
+    except JournalNotReady as exc:
+        pending[day] = {**item, 'retry_at': (now + timedelta(hours=6)).isoformat()}
+        failures[day] = str(exc)[:200]
+        status = 'WAITING_FOR_NOK_JOURNAL'
+    except (ValueError, KeyError, TypeError, PermissionError) as exc:
+        failures[day] = str(exc)[:200]
+        pending.pop(day)
+        status = 'FORWARD_SOURCE_BLOCKED'
+    else:
+        pending.pop(day)
+        failures.pop(day, None)
+        status = 'FORWARD_SOURCE_PUBLISHED'
+    _save_queue(service, {**queue, 'days': pending}, failures, day, status)
+    return status
+
+
+def _save_queue(service, queue, failures, day, status):
+    summary = {'blocked': dict(sorted(failures.items())[-MAX_PENDING:]), 'pending': len(queue['days']),
+               'last': {'status': status, 'session': day}}
+    queue = {**queue, 'blocked': summary['blocked']}
+    if service.using_postgres():
+        service.write_json_documents({QUEUE: queue, QUEUE_STATUS: summary})
+    else:
+        service.write_json(QUEUE, queue)
+        service.write_json(QUEUE_STATUS, summary)
 
 
 def journal_readiness(service):
