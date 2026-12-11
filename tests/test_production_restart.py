@@ -843,12 +843,17 @@ def test_learning_snapshot_verifies_signed_bundle_without_writes(ready, monkeypa
     r = ready
     activate(r, 'autonomy')
     period = r['bundle']['period_id']
+    timestamp = trading_week_start(datetime.fromisoformat(r['bundle']['start_at'])).isoformat()
+    direct(r, 'autonomy', 'day-collection', timestamp, [candidate(timestamp)])
     keys = [restart._key(period), control.route_key('autonomy')]
     before = r['pg'].json_row_versions(keys)
-    with control.selected_snapshot('autonomy', storage=r['pg']) as selected:
+    with control.selected_snapshot('autonomy', storage=r['pg'],
+                                   event_day=datetime.fromisoformat(timestamp).date()) as selected:
         assert selected['bundle']['period_id'] == period
         assert selected['approval']['family'] == 'autonomy'
         assert set(selected['bundle']['accounts']) == {'autonomy'}
+        assert [entry['payload']['run_id'] for entry in selected['events_on_day']
+                if entry['kind'] == 'STRATEGY_RUN'] == ['day-collection']
     assert r['pg'].json_row_versions(keys) == before
     monkeypatch.setenv('NOK_APPROVAL_CERTIFICATE', str(r['root'] / 'missing-certificate.pem'))
     with pytest.raises(FileNotFoundError):

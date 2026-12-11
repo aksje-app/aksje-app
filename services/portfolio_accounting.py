@@ -53,7 +53,7 @@ def _bounded_archived_digest(value):
     return sha256(raw.encode()).hexdigest()
 
 
-def verify(doc, *, bounded_archive=False):
+def verify(doc, *, bounded_archive=False, visit_event=None):
     if not doc:
         return
     if not doc.get('events') or doc['events'][0].get('kind') != 'PREPARED':
@@ -113,6 +113,8 @@ def verify(doc, *, bounded_archive=False):
             account = _marks(account, **payload)
         else:
             raise ValueError('Unknown journal event')
+        if visit_event is not None:
+            visit_event(event)
     if account != doc['account'] or reconcile(account):
         raise ValueError('Account and transaction journal disagree')
     if doc['status'] != ('ACTIVE' if approval else 'DRAFT') or doc.get('approval') != approval:

@@ -47,7 +47,9 @@ def weekly():
                 collection = collect_day(service, now=datetime.now(timezone.utc))
             except Exception as exc:
                 collection = {'status': type(exc).__name__}
-        observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
+        observations = {'status': 'DEFERRED_CPU_BUDGET'}
+        if process_time() < 55:
+            observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
         intake = {}
         if process_time() < 35:
             from learning_source_intake import advance_forward_queue, journal_readiness

@@ -114,7 +114,7 @@ def _forward_receipts(chosen, day):
     if chosen is None:
         raise JournalNotReady('Ingen autoritativ NOK-journal er valgt')
     bundle = chosen['bundle']
-    journal = bundle['accounts']['autonomy']['events']
+    journal = chosen.get('events_on_day', bundle['accounts']['autonomy']['events'])
     session = date.fromisoformat(day)
     receipts = []
     for event in journal:
@@ -136,7 +136,8 @@ def verify_forward_journal(service, row, config, *, reviewed_sha256=None):
     from contextlib import nullcontext
     from services.production_restart import selected, selected_snapshot
 
-    view = (selected_snapshot('autonomy', storage=service) if service is not None and service.using_postgres()
+    view = (selected_snapshot('autonomy', storage=service, event_day=date.fromisoformat(row['session']))
+            if service is not None and service.using_postgres()
             else nullcontext(selected('autonomy', storage=service, require_running=False)))
     with view as chosen:
         return _match_forward_journal(chosen, row, config, reviewed_sha256)

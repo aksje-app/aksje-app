@@ -2,7 +2,6 @@
 from datetime import date, timedelta
 import json
 
-from learning_evidence import at
 from learning_experiments import checksum
 from learning_weekly_runtime import ROOT
 from services.restart_payload_archive_values import LazyPayload
@@ -26,15 +25,10 @@ def _reference(event):
 def _collect_day(chosen, day):
     from services.autonomy_nok_companion import preparation_key
 
-    account = chosen['bundle']['accounts']['autonomy']
     runs, events, issues = [], [], set()
-    for event in account['events']:
+    for event in chosen['events_on_day']:
         kind = event['kind']
-        if kind not in {'STRATEGY_RUN', 'FILL', 'ECONOMIC_EVENT'}:
-            continue
         payload = event['payload']
-        if at(payload['at']).date() != day:
-            continue
         ref = {**_reference(event), 'at': payload['at']}
         if kind != 'STRATEGY_RUN':
             events.append(ref)
@@ -94,7 +88,7 @@ def advance(service, *, now):
         attempts = state.get('attempts', 0) if state.get('attempt_day') == day.isoformat() else 0
         service.write_json(STATUS, {**state, 'attempt_day': day.isoformat(), 'attempts': attempts + 1})
         try:
-            with selected_snapshot('autonomy', storage=service) as chosen:
+            with selected_snapshot('autonomy', storage=service, event_day=day) as chosen:
                 if not chosen:
                     return {'status': 'WAITING_FOR_VERIFIED_NOK_JOURNAL'}
                 row = _collect_day(chosen, day)

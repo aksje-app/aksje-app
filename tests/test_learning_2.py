@@ -630,8 +630,8 @@ def test_prospective_days_keep_authoritative_references_and_are_not_admitted(tmp
         {'kind': 'STRATEGY_RUN', 'hash': 'run', 'sequence': 2, 'payload': {'at': stamp, 'request': execution,
             'request_sha256': digest(execution), 'result': {'execution_integrity': {'ok': True}, 'decisions': []}}},
     ]
-    chosen = {'pointer': {'period_id': 'period'}, 'bundle': {'period_id': 'period',
-              'accounts': {'autonomy': {'events': events}}}}
+    chosen = {'pointer': {'period_id': 'period'}, 'bundle': {'period_id': 'period'},
+              'events_on_day': events}
     calls = []
     def selected(*args, **kwargs):
         calls.append(kwargs)
@@ -641,7 +641,7 @@ def test_prospective_days_keep_authoritative_references_and_are_not_admitted(tmp
     assert advance(service, now=NOW + timedelta(days=1))['status'] == 'WAITING_FOR_CLOSED_DAY'
     assert advance(service, now=NOW + timedelta(days=2))['status'] == 'DAY_RECORDED'
     assert advance(service, now=NOW + timedelta(days=2))['status'] == 'WAITING_FOR_CLOSED_DAY'
-    assert len(calls) == 1 and calls[0]['storage'] is service
+    assert len(calls) == 1 and str(calls[0]['event_day']) == '2026-12-14'
     row = service.read_json(PREFIX + '2026-12-14.json')
     assert row['quality'] == 'OBSERVERT'
     assert row['runs'][0]['request_sha256'] == digest(execution)

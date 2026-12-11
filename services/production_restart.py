@@ -227,12 +227,12 @@ def _selected_pointer(family, storage):
     return pointer
 
 
-def _verified_selection(family, pointer, bundle, require_running, *, families=None):
+def _verified_selection(family, pointer, bundle, require_running, *, families=None, visit_event=None):
     from services import simulation_restart as restart
     if families is None:
         restart.verify_bundle(bundle)
     else:
-        restart.verify_bundle(bundle, families=families)
+        restart.verify_bundle(bundle, families=families, visit_event=visit_event)
     p=_check_record(bundle,family,running=require_running)
     if pointer['grant_sha256']!=digest(bundle['production_controls'][family]['grant']):
         raise ValueError('Route authorization mismatch')
@@ -249,7 +249,7 @@ def selected(family,*,storage=None,require_running=True):
 
 
 @contextmanager
-def selected_snapshot(family, *, storage, require_running=False):
+def selected_snapshot(family, *, storage, require_running=False, event_day=None):
     """Verify only the selected research account on one read-only snapshot."""
     from services import simulation_restart as restart
     pointer = _selected_pointer(family, storage)
@@ -257,8 +257,17 @@ def selected_snapshot(family, *, storage, require_running=False):
         yield None
         return
     _certificate()
+    matched = []
+
+    def visit_event(event):
+        if event['kind'] in {'STRATEGY_RUN', 'FILL', 'ECONOMIC_EVENT'} and stamp(event['payload']['at']).date() == event_day:
+            matched.append(event)
+
     with storage.restart_bundle_snapshot(restart._key(pointer['period_id'])) as bundle:
-        chosen = _verified_selection(family, pointer, bundle, require_running, families=(family,))
+        chosen = _verified_selection(family, pointer, bundle, require_running, families=(family,),
+                                     visit_event=visit_event if event_day is not None else None)
+        if event_day is not None:
+            chosen['events_on_day'] = matched
         chosen['bundle'] = {**bundle, 'accounts': {family: bundle['accounts'][family]}}
         if _selected_pointer(family, storage) != pointer:
             raise ValueError('Selected route changed during journal verification')

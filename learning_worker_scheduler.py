@@ -39,7 +39,7 @@ def run():
             'cpu_seconds': round(usage.ru_utime + usage.ru_stime, 2), 'max_rss_kib': usage.ru_maxrss}
 
 
-def preflight(storage=None):
+def preflight(storage=None, *, preview_day=None):
     """Read-only technical acceptance for a candidate Render worker."""
     from learning_weekly_runtime import shadow_mode
     from services.production_restart import selected_snapshot
@@ -55,17 +55,25 @@ def preflight(storage=None):
     storage = storage or StorageService(initialize_schema=False)
     if not storage.using_postgres() or storage.allow_local_fallback:
         raise ValueError('Produksjonssjekken krever PostgreSQL uten lokal fallback')
-    with selected_snapshot('autonomy', storage=storage) as chosen:
+    with selected_snapshot('autonomy', storage=storage, event_day=preview_day) as chosen:
         if not chosen:
             raise ValueError('Mangler autoritativ NOK-journal for Autonomi')
-        return {'status': 'READY', 'mode': 'SHADOW',
-                'journal_events': len(chosen['bundle']['accounts']['autonomy']['events'])}
+        result = {'status': 'READY', 'mode': 'SHADOW',
+                  'journal_events': len(chosen['bundle']['accounts']['autonomy']['events'])}
+        if preview_day is not None:
+            from learning_prospective import _collect_day
+            observed = _collect_day(chosen, preview_day)
+            result['read_only_preview'] = {'day': observed['session'], 'runs': len(observed['runs']),
+                                           'outcome_events': len(observed['outcome_events']),
+                                           'quality_issues': observed['issues']}
+        return result
 
 
 if __name__ == '__main__':
     preflight_only = os.getenv('LEARNING_2_PREFLIGHT_ONLY', 'true').strip().lower() != 'false'
     if sys.argv[1:] == ['--preflight'] or (os.getenv('RENDER') == 'true' and preflight_only):
         import signal
+        from datetime import datetime, timedelta, timezone
 
         def preflight_timeout(*_args):
             raise TimeoutError('Preflight exceeded worker wall budget')
@@ -78,7 +86,7 @@ if __name__ == '__main__':
         signal.alarm(WALL_SECONDS)
         start, cpu = monotonic(), process_time()
         try:
-            result = preflight()
+            result = preflight(preview_day=datetime.now(timezone.utc).date() - timedelta(days=1))
             result.update(wall_seconds=round(monotonic() - start, 2),
                           cpu_seconds=round(process_time() - cpu, 2),
                           max_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
