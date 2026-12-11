@@ -145,11 +145,16 @@ def report(period_id, *, storage=None, at=None, verified_bundle=None, families=N
         accounts={family:accounting._report_verified(family,bundle['accounts'][family],at=at) for family in families})
 
 
-def verify_bundle(bundle):
+def verify_bundle(bundle, *, families=None):
+    """Verify a complete bundle or the named accounts in a read-only projection."""
+    families = tuple(CAPITALS) if families is None else tuple(families)
+    if not families or not set(families).issubset(CAPITALS):
+        raise ValueError('Known restart accounts required for verification')
     immutable={k:v for k,v in bundle.items() if k not in {'accounts','preparation_sha256','production_controls'}}
     if digest(immutable)!=bundle.get('preparation_sha256') or set(bundle['accounts'])!=set(CAPITALS):
         raise ValueError('Restart preparation integrity failure')
-    for family,doc in bundle['accounts'].items():
+    for family in families:
+        doc = bundle['accounts'][family]
         accounting.verify(doc)
         opening=doc['account']['opening_document']
         if (doc['family']!=family or doc['opening_sha256']!=bundle['opening_sha256s'][family]

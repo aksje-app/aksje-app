@@ -1,9 +1,11 @@
 """Render cron entry point for independent Learning 2.0 work."""
 import json
+import resource
 import os
 from pathlib import Path
 import subprocess
 import sys
+from time import monotonic, process_time
 
 WALL_SECONDS = 150
 
@@ -15,6 +17,7 @@ def run():
     storage = get_storage_service()
     env = {**os.environ, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1',
            'MKL_NUM_THREADS': '1', 'NUMEXPR_NUM_THREADS': '1'}
+    started = monotonic()
     process = subprocess.Popen([sys.executable, str(Path(__file__).parent / 'tools' / 'learning_shadow_worker.py'),
                                 '--weekly'], env=env)
     try:
@@ -31,7 +34,9 @@ def run():
         status = 'EXITED' if code == 0 else f'FAILED_EXIT_{code}'
     if (storage.read_json(STATE, {}) or {}).get('worker_exit') != status:
         storage.mutate_json(STATE, lambda state: {**(state or {}), 'worker_exit': status}, default={})
-    return {'status': status}
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return {'status': status, 'wall_seconds': round(monotonic() - started, 2),
+            'cpu_seconds': round(usage.ru_utime + usage.ru_stime, 2), 'max_rss_kib': usage.ru_maxrss}
 
 
 def preflight(storage=None):
@@ -60,9 +65,7 @@ def preflight(storage=None):
 if __name__ == '__main__':
     preflight_only = os.getenv('LEARNING_2_PREFLIGHT_ONLY', 'true').strip().lower() != 'false'
     if sys.argv[1:] == ['--preflight'] or (os.getenv('RENDER') == 'true' and preflight_only):
-        import resource
         import signal
-        from time import monotonic, process_time
 
         def preflight_timeout(*_args):
             raise TimeoutError('Preflight exceeded worker wall budget')

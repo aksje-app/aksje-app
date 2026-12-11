@@ -848,9 +848,29 @@ def test_learning_snapshot_verifies_signed_bundle_without_writes(ready, monkeypa
     with control.selected_snapshot('autonomy', storage=r['pg']) as selected:
         assert selected['bundle']['period_id'] == period
         assert selected['approval']['family'] == 'autonomy'
+        assert set(selected['bundle']['accounts']) == {'autonomy'}
     assert r['pg'].json_row_versions(keys) == before
     monkeypatch.setenv('NOK_APPROVAL_CERTIFICATE', str(r['root'] / 'missing-certificate.pem'))
     with pytest.raises(FileNotFoundError):
         with control.selected_snapshot('autonomy', storage=r['pg']):
             pytest.fail('Missing certificate must prevent journal access')
     assert r['pg'].json_row_versions(keys) == before
+
+
+
+def test_learning_snapshot_limits_verification_to_selected_account(ready):
+    r = ready
+    activate(r, 'autonomy')
+    key = restart._key(r['bundle']['period_id'])
+    bundle = r['pg'].read_json(key)
+    bundle['accounts']['paper']['events'][0]['hash'] = '0' * 64
+    r['pg'].write_json(key, bundle)
+    with pytest.raises(ValueError, match='integrity'):
+        control.selected('autonomy', storage=r['pg'])
+    with control.selected_snapshot('autonomy', storage=r['pg']) as selected:
+        assert set(selected['bundle']['accounts']) == {'autonomy'}
+    bundle['accounts']['autonomy']['events'][0]['hash'] = '0' * 64
+    r['pg'].write_json(key, bundle)
+    with pytest.raises(ValueError, match='integrity'):
+        with control.selected_snapshot('autonomy', storage=r['pg']):
+            pytest.fail('Invalid selected journal must be rejected')

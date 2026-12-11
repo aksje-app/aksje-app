@@ -227,9 +227,12 @@ def _selected_pointer(family, storage):
     return pointer
 
 
-def _verified_selection(family, pointer, bundle, require_running):
+def _verified_selection(family, pointer, bundle, require_running, *, families=None):
     from services import simulation_restart as restart
-    restart.verify_bundle(bundle)
+    if families is None:
+        restart.verify_bundle(bundle)
+    else:
+        restart.verify_bundle(bundle, families=families)
     p=_check_record(bundle,family,running=require_running)
     if pointer['grant_sha256']!=digest(bundle['production_controls'][family]['grant']):
         raise ValueError('Route authorization mismatch')
@@ -247,7 +250,7 @@ def selected(family,*,storage=None,require_running=True):
 
 @contextmanager
 def selected_snapshot(family, *, storage, require_running=False):
-    """Verify the selected bundle and archive on one read-only snapshot."""
+    """Verify only the selected research account on one read-only snapshot."""
     from services import simulation_restart as restart
     pointer = _selected_pointer(family, storage)
     if pointer is None:
@@ -255,7 +258,8 @@ def selected_snapshot(family, *, storage, require_running=False):
         return
     _certificate()
     with storage.restart_bundle_snapshot(restart._key(pointer['period_id'])) as bundle:
-        chosen = _verified_selection(family, pointer, bundle, require_running)
+        chosen = _verified_selection(family, pointer, bundle, require_running, families=(family,))
+        chosen['bundle'] = {**bundle, 'accounts': {family: bundle['accounts'][family]}}
         if _selected_pointer(family, storage) != pointer:
             raise ValueError('Selected route changed during journal verification')
         yield chosen
