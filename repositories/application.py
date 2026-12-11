@@ -15,7 +15,7 @@ from repositories.base import (
     LegacyDocumentRepository,
     LegacyEventRepository,
 )
-from services.storage_references import authoritative_postgres, strategy_references_enabled
+from services.storage_references import authoritative_postgres, references_enabled
 from services.storage_service import StorageService, get_storage_service
 
 
