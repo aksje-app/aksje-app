@@ -1,0 +1,113 @@
+"""One-time operator for the user-approved, disposable PR 234 copy."""
+
+from contextlib import closing
+import os
+
+import psycopg2
+from psycopg2 import sql
+
+import logical_storage_transfer as transfer
+
+DESTINATION = ('dpg-dce80a6gekts73au205g-a', 'aksje_pr234_compact_5gb_20261211')
+SOURCE = ('dpg-dce9j96q1p3s73dpn0d0-a', 'aksje_paper_db_8cdv')
+PREVIEW_ACTION = 'inspect-approved-destination'
+RESET_ACTION = 'reset-approved-destination'
+MAX_SOURCE_BYTES = 2_500_000_000
+
+
+def read_inventory(cur, endpoint):
+    cur.execute("""
+        SELECT d.oid, current_database(), pg_get_userbyid(d.datdba) = current_user,
+               current_setting('server_version_num')::int, pg_database_size(d.oid)
+        FROM pg_database d WHERE d.datname=current_database()
+    """)
+    oid, database, is_owner, version, size = cur.fetchone()
+    if database != endpoint.database or not is_owner or version // 10000 != endpoint.pg_major:
+        raise transfer.SafetyError('Connected destination or database owner differs')
+    cur.execute("""
+        SELECT c.relname,c.oid,c.relkind,pg_get_userbyid(c.relowner)=current_user
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relkind IN ('r','p','m','v','f','S')
+        AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass
+                        AND d.objid=c.oid AND d.deptype='e')
+        ORDER BY c.relname
+    """)
+    objects = cur.fetchall()
+    return {'identity': endpoint.identity(), 'oid': oid, 'objects': objects}, size
+
+
+def run(action):
+    if action not in (PREVIEW_ACTION, RESET_ACTION):
+        raise transfer.SafetyError('Unknown destination reset operation')
+    configuration = transfer.Config.from_env({**os.environ, 'TRANSFER_ACTION': 'preflight'})
+    source, destination = configuration.source, configuration.destination
+    if (source.resource_id, source.database) != SOURCE:
+        raise transfer.SafetyError('Expected the verified PR 234 copy as source')
+    if (destination.resource_id, destination.database) != DESTINATION:
+        raise transfer.SafetyError('The only disposable resource is the approved five-GB copy')
+    if transfer.catalog(source)['physical_bytes'] >= MAX_SOURCE_BYTES:
+        raise transfer.SafetyError('The verified compact source is no longer under 2.5 GB')
+    before = transfer.catalog(destination)
+    tables = sql.SQL(', ').join(sql.Identifier('public', name) for name in transfer.APP_TABLES)
+    sequence = sql.Identifier('public', transfer.SEQUENCE)
+
+    with transfer._libpq_environment():
+        conn = psycopg2.connect(**destination.connection)
+    with closing(conn):
+        conn.set_session(readonly=(action == PREVIEW_ACTION))
+        with conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout='30s'")
+            cur.execute("SET LOCAL lock_timeout='3s'")
+            plan, initial_bytes = read_inventory(cur, destination)
+            expected_objects = {(name, 'r') for name in transfer.APP_TABLES} | {(transfer.SEQUENCE, 'S')}
+            if ({(name, kind) for name, _, kind, _ in plan['objects']} != expected_objects
+                    or any(not owner for _, _, _, owner in plan['objects'])):
+                raise transfer.SafetyError('Unexpected or missing destination objects')
+            manifest = transfer.repack._hash(plan)
+            if action == PREVIEW_ACTION:
+                transfer.emit('reset_preview', {
+                    'status': 'DESTINATION_RESET_PREVIEW', 'manifest': manifest,
+                    'destination': plan['identity'], 'tables': list(transfer.APP_TABLES),
+                    'database_bytes': initial_bytes, 'max_wal_size_bytes': before['max_wal_size'],
+                })
+                return
+            if manifest != os.environ.get('TRANSFER_RESET_APPROVAL'):
+                raise transfer.SafetyError('Reset requires the exact destination inventory manifest')
+            cur.execute('SELECT pg_try_advisory_xact_lock(%s)', (transfer.repack.MAINTENANCE_LOCK_ID,))
+            if not cur.fetchone()[0]:
+                raise transfer.SafetyError('Another operator holds the maintenance lock')
+            cur.execute(sql.SQL('LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT').format(tables))
+            if read_inventory(cur, destination)[0] != plan:
+                raise transfer.SafetyError('Destination schema changed before acquiring the locks')
+            cur.execute("""
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname=current_database() AND pid<>pg_backend_pid()
+                    AND backend_type='client backend')
+            """)
+            if cur.fetchone()[0]:
+                raise transfer.SafetyError('Another client is connected to the disposable database')
+            cur.execute(sql.SQL('DROP TABLE {} RESTRICT').format(tables))
+            cur.execute(sql.SQL('DROP SEQUENCE IF EXISTS {} RESTRICT').format(sequence))
+
+    empty = transfer.catalog(destination, empty=True)
+    if any(empty[field] != before[field] for field in ('extensions', 'profile', 'security')):
+        raise transfer.SafetyError('Destination provider configuration differs after reset')
+    transfer.emit('reset_result', {
+        'status': 'APPROVED_DESTINATION_EMPTIED', 'manifest': manifest,
+        'destination': destination.identity(), 'database_bytes_before': initial_bytes,
+        'database_bytes_after': empty['physical_bytes'], 'max_wal_size_bytes': empty['max_wal_size'],
+    })
+
+
+def main():
+    try:
+        run(os.environ.get('TRANSFER_ACTION'))
+        return 0
+    except Exception as exc:
+        transfer.emit('reset_failed', {'status': 'RESET_STOPPED',
+            'reason': str(exc) if isinstance(exc, transfer.SafetyError) else type(exc).__name__})
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
