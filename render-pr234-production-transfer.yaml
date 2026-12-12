@@ -3,7 +3,7 @@ services:
     name: aksje-pr234-production-transfer
     runtime: docker
     region: ohio
-    plan: starter
+    plan: standard
     autoDeployTrigger: "off"
     schedule: "0 0 1 1 *"
     dockerfilePath: ./Dockerfile.storage-transfer
