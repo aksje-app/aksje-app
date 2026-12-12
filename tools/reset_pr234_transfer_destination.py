@@ -130,9 +130,22 @@ def inspect_space(destination):
         if can_list_wal:
             cur.execute('SELECT count(*),coalesce(sum(size),0) FROM pg_ls_waldir()')
             wal = cur.fetchone()
+        cur.execute("SELECT rolcreatedb FROM pg_roles WHERE rolname=current_user")
+        can_create = cur.fetchone()[0]
+        cur.execute("""
+            SELECT datname, pg_database_size(oid), has_database_privilege(oid,'CONNECT'),
+                   datlocprovider, datcollate, datctype
+            FROM pg_database WHERE datname IN ('postgres','template1',current_database())
+            ORDER BY datname
+        """)
+        databases = cur.fetchall()
+        full_catalog = transfer.catalog(destination, empty=True)
         transfer.emit('space_result', {'status': 'DESTINATION_SPACE_INSPECTED',
             'destination': plan['identity'], 'database_bytes': size, 'largest_relations': relations,
             'checkpoint_role': checkpoint, 'checkpoint_timeout': timeout,
+            'can_create_database': can_create, 'databases': databases,
+            'profile': full_catalog['profile'], 'security': full_catalog['security'],
+            'extensions': full_catalog['extensions'],
             'max_wal_size_bytes': max_wal, 'wal_file_count_and_bytes': wal})
 
 
