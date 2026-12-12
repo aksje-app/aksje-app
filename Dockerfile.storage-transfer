@@ -3,9 +3,9 @@ FROM postgres:18-bookworm
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-psycopg2 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY tools/repack_storage.py tools/logical_storage_transfer.py tools/reset_pr234_transfer_destination.py /operator/tools/
+COPY tools/repack_storage.py tools/logical_storage_transfer.py tools/reset_pr234_transfer_destination.py tools/check_pr234_environment_network.py /operator/tools/
 RUN pg_dump --version && pg_restore --version && python3 -c 'import psycopg2'
 ENV PYTHONUNBUFFERED=1 TRANSFER_ACTION=preflight
 USER postgres
 WORKDIR /operator
-ENTRYPOINT ["/bin/sh", "-c", "case \"$TRANSFER_ACTION\" in inspect-approved-destination|reset-approved-destination|inspect-approved-space|stage-empty-receiver|replace-empty-receiver|verify-cutover-runtime) exec python3 /operator/tools/reset_pr234_transfer_destination.py ;; *) exec python3 /operator/tools/logical_storage_transfer.py ;; esac"]
+ENTRYPOINT ["/bin/sh", "-c", "case \"$TRANSFER_ACTION\" in check-production-network) exec python3 /operator/tools/check_pr234_environment_network.py ;; inspect-approved-destination|reset-approved-destination|inspect-approved-space|stage-empty-receiver|replace-empty-receiver|verify-cutover-runtime) exec python3 /operator/tools/reset_pr234_transfer_destination.py ;; *) exec python3 /operator/tools/logical_storage_transfer.py ;; esac"]
