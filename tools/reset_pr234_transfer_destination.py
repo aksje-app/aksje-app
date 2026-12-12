@@ -15,7 +15,10 @@ PREVIEW_ACTION = 'inspect-approved-destination'
 RESET_ACTION = 'reset-approved-destination'
 SPACE_ACTION = 'inspect-approved-space'
 STAGE_ACTION = 'stage-empty-receiver'
+REPLACE_ACTION = 'replace-empty-receiver'
 STAGED_NAME = 'pr234_receiver_catalog_stage'
+SHADOW_NAME = 'pr234_receiver_empty_before_reclaim'
+CATALOG_FIELDS = ('profile', 'security', 'extensions', 'schema_catalog_sha256', 'counts')
 MAX_SOURCE_BYTES = 2_500_000_000
 
 
@@ -41,7 +44,7 @@ def read_inventory(cur, endpoint):
 
 
 def run(action):
-    if action not in (PREVIEW_ACTION, RESET_ACTION, SPACE_ACTION, STAGE_ACTION):
+    if action not in (PREVIEW_ACTION, RESET_ACTION, SPACE_ACTION, STAGE_ACTION, REPLACE_ACTION):
         raise transfer.SafetyError('Unknown destination reset operation')
     configuration = transfer.Config.from_env({**os.environ, 'TRANSFER_ACTION': 'preflight'})
     source, destination = configuration.source, configuration.destination
@@ -56,6 +59,9 @@ def run(action):
         return
     if action == STAGE_ACTION:
         stage_receiver(destination)
+        return
+    if action == REPLACE_ACTION:
+        replace_receiver(destination)
         return
     before = transfer.catalog(destination)
     tables = sql.SQL(', ').join(sql.Identifier('public', name) for name in transfer.APP_TABLES)
@@ -225,16 +231,81 @@ def stage_receiver(destination):
         staged_identity, _ = read_inventory(cur, staged)
         if clone_catalog(cur) != original_catalog:
             raise transfer.SafetyError('The staged PostgreSQL extension ownership or default ACL differs')
-    fields = ('profile', 'security', 'extensions', 'schema_catalog_sha256', 'counts')
     if (staged_catalog['physical_bytes'] > 32 * 1024**2
-            or any(staged_catalog[key] != baseline[key] for key in fields)):
+            or any(staged_catalog[key] != baseline[key] for key in CATALOG_FIELDS)):
         raise transfer.SafetyError('The staged empty catalog differs or is oversized')
-    manifest = {'destination': destination.identity(), 'original_oid': original_identity['oid'],
-                'staged_oid': staged_identity['oid'], 'profile': {key:baseline[key] for key in fields}}
+    manifest = receiver_manifest(destination, original_identity['oid'], staged_identity['oid'], baseline)
     transfer.emit('staged_result', {'status': 'EMPTY_RECEIVER_CATALOG_VERIFIED',
         'manifest': transfer.repack._hash(manifest), 'original_oid': original_identity['oid'],
         'staged_oid': staged_identity['oid'], 'size_before_bytes': baseline['physical_bytes'],
         'staged_bytes': staged_catalog['physical_bytes'], 'registered_bytes': registered_bytes})
+
+
+def receiver_manifest(destination, original_oid, staged_oid, baseline):
+    return {'destination': destination.identity(), 'original_oid': original_oid,
+            'staged_oid': staged_oid, 'profile': {key: baseline[key] for key in CATALOG_FIELDS}}
+
+
+def describe_empty(endpoint):
+    catalog = transfer.catalog(endpoint, empty=True)
+    with closing(transfer._read(endpoint)) as conn, conn, conn.cursor() as cur:
+        identity, _ = read_inventory(cur, endpoint)
+        return catalog, identity['oid'], clone_catalog(cur)
+
+
+def replace_receiver(destination):
+    staged = replace(destination, database=STAGED_NAME,
+                     connection={**destination.connection, 'dbname': STAGED_NAME})
+    shadow = replace(destination, database=SHADOW_NAME,
+                     connection={**destination.connection, 'dbname': SHADOW_NAME})
+    baseline, old_oid, previous_grants = describe_empty(destination)
+    candidate, new_oid, staged_grants = describe_empty(staged)
+    manifest = receiver_manifest(destination, old_oid, new_oid, baseline)
+    if (os.environ.get('TRANSFER_REBUILD_APPROVAL') != transfer.repack._hash(manifest)
+            or previous_grants != staged_grants
+            or any(candidate[key] != baseline[key] for key in CATALOG_FIELDS)
+            or candidate['physical_bytes'] > 32 * 1024**2
+            or baseline['physical_bytes'] - candidate['physical_bytes'] < 200_000_000):
+        raise transfer.SafetyError('Empty receiver replacement no longer matches the approved stage')
+    with transfer._libpq_environment():
+        admin = psycopg2.connect(**{**destination.connection, 'dbname': 'postgres'})
+    with closing(admin), admin.cursor() as cur:
+        cur.execute("SET statement_timeout='20s'")
+        cur.execute("SET lock_timeout='3s'")
+        cur.execute("""SELECT datname,oid,pg_get_userbyid(datdba)=current_user FROM pg_database
+                       WHERE datname IN (%s,%s,%s) ORDER BY oid""", (destination.database, STAGED_NAME, SHADOW_NAME))
+        if dict((name, (oid, is_owner)) for name, oid, is_owner in cur.fetchall()) != {
+                destination.database: (old_oid, True), STAGED_NAME: (new_oid, True)}:
+            raise transfer.SafetyError('Receiver database identity changed before the switch')
+        cur.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(
+            sql.Identifier(destination.database), sql.Identifier(SHADOW_NAME)))
+        cur.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(
+            sql.Identifier(STAGED_NAME), sql.Identifier(destination.database)))
+        admin.commit()
+        try:
+            current, current_oid, current_grants = describe_empty(destination)
+            retired, retired_oid, retired_grants = describe_empty(shadow)
+            if (current_oid != new_oid or retired_oid != old_oid
+                    or (current_grants, retired_grants) != (staged_grants, previous_grants)
+                    or any(current[key] != candidate[key] or retired[key] != baseline[key]
+                           for key in CATALOG_FIELDS)):
+                raise transfer.SafetyError('Logical database switch did not preserve the reviewed state')
+        except Exception:
+            cur.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(
+                sql.Identifier(destination.database), sql.Identifier(STAGED_NAME)))
+            cur.execute(sql.SQL('ALTER DATABASE {} RENAME TO {}').format(
+                sql.Identifier(SHADOW_NAME), sql.Identifier(destination.database)))
+            admin.commit()
+            raise
+        admin.autocommit = True
+        cur.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(SHADOW_NAME)))
+    final, final_oid, final_grants = describe_empty(destination)
+    if (final_oid != new_oid or final_grants != previous_grants
+            or any(final[key] != baseline[key] for key in CATALOG_FIELDS)):
+        raise transfer.SafetyError('Empty receiver failed final catalog verification')
+    transfer.emit('reclaim_result', {'status': 'EMPTY_RECEIVER_STORAGE_RECLAIMED',
+        'destination': destination.identity(), 'database_bytes_before': baseline['physical_bytes'],
+        'database_bytes_after': final['physical_bytes'], 'dropped_empty_database_oid': old_oid})
 
 
 def main():
