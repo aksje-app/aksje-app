@@ -1,6 +1,7 @@
 """One-time operator for the user-approved, disposable PR 234 copy."""
 
 from contextlib import closing
+from dataclasses import replace
 import os
 
 import psycopg2
@@ -140,13 +141,41 @@ def inspect_space(destination):
         """)
         databases = cur.fetchall()
         full_catalog = transfer.catalog(destination, empty=True)
+        destination_defaults, destination_extensions = clone_catalog(cur)
+        templates = {}
+        for name, template_bytes, can_connect, *_ in databases:
+            if name == destination.database or not can_connect:
+                continue
+            endpoint = replace(destination, database=name,
+                               connection={**destination.connection, 'dbname': name})
+            with closing(transfer._read(endpoint)) as template, template, template.cursor() as check:
+                check.execute("SET LOCAL statement_timeout='10s'")
+                defaults, extensions = clone_catalog(check)
+                check.execute("""SELECT datistemplate, pg_get_userbyid(datdba)=current_user
+                    FROM pg_database WHERE datname=current_database()""")
+                is_template, is_owner = check.fetchone()
+                templates[name] = {'bytes': template_bytes, 'default_acl_equal': defaults == destination_defaults,
+                                   'extensions_equal': extensions == destination_extensions,
+                                   'can_clone': is_template or is_owner}
         transfer.emit('space_result', {'status': 'DESTINATION_SPACE_INSPECTED',
             'destination': plan['identity'], 'database_bytes': size, 'largest_relations': relations,
             'checkpoint_role': checkpoint, 'checkpoint_timeout': timeout,
             'can_create_database': can_create, 'databases': databases,
             'profile': full_catalog['profile'], 'security': full_catalog['security'],
-            'extensions': full_catalog['extensions'],
+            'extensions': full_catalog['extensions'], 'template_compatibility': templates,
             'max_wal_size_bytes': max_wal, 'wal_file_count_and_bytes': wal})
+
+
+def clone_catalog(cur):
+    cur.execute("""SELECT pg_get_userbyid(d.defaclrole), COALESCE(n.nspname,'-'),
+                d.defaclobjtype, pg_get_userbyid(a.grantor),
+                pg_get_userbyid(NULLIF(a.grantee,0)), a.privilege_type, a.is_grantable
+        FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+        CROSS JOIN LATERAL aclexplode(d.defaclacl) a ORDER BY 1,2,3,4,5,6,7""")
+    defaults = cur.fetchall()
+    cur.execute("""SELECT e.extname,e.extversion,e.extconfig,n.nspname,pg_get_userbyid(e.extowner)
+        FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY 1""")
+    return defaults, cur.fetchall()
 
 
 def main():
