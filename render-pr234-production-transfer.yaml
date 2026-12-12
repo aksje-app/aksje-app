@@ -1,6 +1,6 @@
 services:
   - type: cron
-    name: aksje-pr234-production-transfer-w4fa
+    name: aksje-pr234-production-transfer
     runtime: docker
     region: ohio
     plan: standard
