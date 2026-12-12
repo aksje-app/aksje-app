@@ -1,0 +1,265 @@
+{
+  "source": "Render isolated production point-in-time restore",
+  "restored_to": "2026-12-11T19:22:52Z",
+  "measured_at": "2026-12-11T19:45:24Z",
+  "commit": "5eca46caa55e7f6a8447b20cfca4176c5893a464",
+  "baseline_physical_database_bytes": 3905517247,
+  "production_mutation": false,
+  "results": [
+    {
+      "phase2": "repository_audit",
+      "evidence": {
+        "name": "repositories/activation_analyses.json",
+        "status": "AUDITED",
+        "bytes": 28922387,
+        "native_value_bytes": 2438654,
+        "aggregate_sha256": "06c178f0526452e9757d8920642e6a424fd14c9ef93a4c65cce3976169d6399c",
+        "row_order_sha256": "e2afc7fdcd2a4e3689ab6cd142988de11d80652168420fcd2be94f2a179a2fb1",
+        "records": {
+          "legacy_only": 332
+        },
+        "aggregate_rows": 332,
+        "individual_rows": 42,
+        "individual_without_aggregate_id": 42,
+        "identical_ids_outside_index": 0,
+        "individual_inventory": {
+          "rows": 42,
+          "wire_bytes": 4104121,
+          "native_value_bytes": 369238,
+          "validated": 42
+        },
+        "individual_content_sha256": "636024370f381c3e8159d63a24cf6e8041a6d8e87431165ee0d4bdff615d6015",
+        "strategy_top_level_logical_value_bytes": {},
+        "strategy_metadata_mirrors": {},
+        "invalid_index_entries": 0,
+        "coverage": "all aggregate elements and all individual namespace documents"
+      }
+    },
+    {
+      "phase2": "repository_audit",
+      "evidence": {
+        "name": "repositories/market_snapshots.json",
+        "status": "AUDITED",
+        "bytes": 162212873,
+        "native_value_bytes": 50252522,
+        "aggregate_sha256": "75214ffa4a0a974a0a9edd7502c5cdd435cc24855d57b0226af8bdd1e1a6f5d5",
+        "row_order_sha256": "843fb169d1a557b22061b9ee84235bfaf62ffd2e734379c542d37352362b73f6",
+        "records": {
+          "legacy_only": 136
+        },
+        "aggregate_rows": 136,
+        "individual_rows": 1473,
+        "individual_without_aggregate_id": 1473,
+        "identical_ids_outside_index": 0,
+        "individual_inventory": {
+          "rows": 1473,
+          "wire_bytes": 500664060,
+          "native_value_bytes": 144369219,
+          "validated": 1473
+        },
+        "individual_content_sha256": "8580211b9b6193b9bdfa7a1403656be7ad47e02ca593f1164af0b234e65a332d",
+        "strategy_top_level_logical_value_bytes": {},
+        "strategy_metadata_mirrors": {},
+        "invalid_index_entries": 0,
+        "coverage": "all aggregate elements and all individual namespace documents"
+      }
+    },
+    {
+      "phase2": "repository_audit",
+      "evidence": {
+        "name": "repositories/strategy_account_snapshots.json",
+        "status": "AUDITED",
+        "bytes": 35069633,
+        "native_value_bytes": 6911831,
+        "aggregate_sha256": "c294fd37243164db758f0b533dd167208826e49b02fcb1e2cda93770cfdd3611",
+        "row_order_sha256": "a2a6696ecd17bae5234024b57be7bbd9b0e1ea712b72a66e86dcbc0b014b3afb",
+        "records": {
+          "legacy_only": 534
+        },
+        "aggregate_rows": 534,
+        "individual_rows": 1336,
+        "individual_without_aggregate_id": 1336,
+        "identical_ids_outside_index": 0,
+        "individual_inventory": {
+          "rows": 1336,
+          "wire_bytes": 78376977,
+          "native_value_bytes": 19036151,
+          "validated": 1336
+        },
+        "individual_content_sha256": "bd7a1ed4f2fac293ca6cdc60ffe4649321a15d32b20db9a15ead13b2828855f7",
+        "strategy_top_level_logical_value_bytes": {},
+        "strategy_metadata_mirrors": {},
+        "invalid_index_entries": 0,
+        "coverage": "all aggregate elements and all individual namespace documents"
+      }
+    },
+    {
+      "phase2": "repository_audit",
+      "evidence": {
+        "name": "repositories/strategy_decisions.json",
+        "status": "AUDITED",
+        "bytes": 134572351,
+        "native_value_bytes": 27220581,
+        "aggregate_sha256": "60873bc099cb8c413203c59a941306be84cae367c613972521475fe7de6cbf30",
+        "row_order_sha256": "d5f3b3fcc915566e6c1e6b753af3742392a15df46ea30dad5d24791adc9da07f",
+        "records": {
+          "legacy_only": 27689
+        },
+        "aggregate_rows": 27689,
+        "individual_rows": 204740,
+        "individual_without_aggregate_id": 204740,
+        "identical_ids_outside_index": 0,
+        "individual_inventory": {
+          "rows": 204740,
+          "wire_bytes": 1048143995,
+          "native_value_bytes": 350152417,
+          "validated": 204740
+        },
+        "individual_content_sha256": "e3860dca3915d9cc212a1dc86584ba4d9a92c7d72b128a410df46063b1633bec",
+        "strategy_top_level_logical_value_bytes": {
+          "decision_id": 5937460,
+          "run_id": 5200180,
+          "strategy_family": 2170244,
+          "strategy_id": 4545228,
+          "strategy_version": 1719816,
+          "strategy_version_id": 6060304,
+          "strategy_status": 2293088,
+          "execution_mode": 2784464,
+          "ticker": 1649630,
+          "action": 1246580,
+          "raw_decision": 2034229,
+          "score": 831329,
+          "confidence": 843944,
+          "reasons": 14280290,
+          "blockers": 18135364,
+          "market_snapshot_id": 9294980,
+          "candidate_snapshot_id": 6563390,
+          "snapshot_checksum": 13512840,
+          "evaluated_at": 6961160,
+          "purpose": 4995680,
+          "valid_until": 409480,
+          "order_intent": 2060535,
+          "execution_authorized": 1023700,
+          "error": 409480,
+          "metadata": 837567020,
+          "schema_version": 1023700
+        },
+        "strategy_metadata_mirrors": {
+          "exact_fields": 818960,
+          "exact_logical_value_bytes": 199330674
+        },
+        "invalid_index_entries": 0,
+        "coverage": "all aggregate elements and all individual namespace documents"
+      }
+    },
+    {
+      "phase2": "repository_audit",
+      "evidence": {
+        "name": "repositories/strategy_fills.json",
+        "status": "AUDITED",
+        "bytes": 14652292,
+        "native_value_bytes": 2162805,
+        "aggregate_sha256": "ca0585427c63045b5f887cd915b3b11e98d08c75e53a03d9aed89f9ac25c2a0f",
+        "row_order_sha256": "8f27610928bb838bb326fb20e6561bc148e4643f1bc7b94294570f6e181fa10d",
+        "records": {
+          "legacy_only": 29353
+        },
+        "aggregate_rows": 29353,
+        "individual_rows": 150157,
+        "individual_without_aggregate_id": 150157,
+        "identical_ids_outside_index": 0,
+        "individual_inventory": {
+          "rows": 150157,
+          "wire_bytes": 74660592,
+          "native_value_bytes": 75261220,
+          "validated": 150157
+        },
+        "individual_content_sha256": "903db306c4bdd93724333621ca56407da606a1c462c429e037db4671ee280f37",
+        "strategy_top_level_logical_value_bytes": {},
+        "strategy_metadata_mirrors": {},
+        "invalid_index_entries": 0,
+        "coverage": "all aggregate elements and all individual namespace documents"
+      }
+    },
+    {
+      "phase2": "repository_audit",
+      "evidence": {
+        "name": "repositories/strategy_orders.json",
+        "status": "AUDITED",
+        "bytes": 39622576,
+        "native_value_bytes": 4486291,
+        "aggregate_sha256": "0e6126380b4498648cd0dfc5b787a5f7ce96fb70888daf4a2859514c879e8ef5",
+        "row_order_sha256": "88a8806fee14574c6b121a65ddf9eb5126d41ab20e9dcb36488db019c146fef6",
+        "records": {
+          "legacy_only": 29416
+        },
+        "aggregate_rows": 29416,
+        "individual_rows": 150158,
+        "individual_without_aggregate_id": 150158,
+        "identical_ids_outside_index": 0,
+        "individual_inventory": {
+          "rows": 150158,
+          "wire_bytes": 211110639,
+          "native_value_bytes": 211002539,
+          "validated": 150158
+        },
+        "individual_content_sha256": "b453f5e5e38d87a001d2abf7b2385cdb796a9da93308eaa74b77eac3cee2a847",
+        "strategy_top_level_logical_value_bytes": {},
+        "strategy_metadata_mirrors": {},
+        "invalid_index_entries": 0,
+        "coverage": "all aggregate elements and all individual namespace documents"
+      }
+    },
+    {
+      "phase2": "repository_audit",
+      "evidence": {
+        "name": "repositories/strategy_runs.json",
+        "status": "AUDITED",
+        "bytes": 130705045,
+        "native_value_bytes": 26465956,
+        "aggregate_sha256": "a2235959483e984a470aa439ddbbd2877f6b68dca28756a3ba4d93415014a362",
+        "row_order_sha256": "b891ab5c3fb1accf8d2c21545be896362112ba97b14ef0132d7a553a1255feea",
+        "records": {
+          "legacy_only": 209
+        },
+        "aggregate_rows": 209,
+        "individual_rows": 1301,
+        "individual_without_aggregate_id": 1301,
+        "identical_ids_outside_index": 0,
+        "individual_inventory": {
+          "rows": 1301,
+          "wire_bytes": 1049320344,
+          "native_value_bytes": 211067667,
+          "validated": 1301
+        },
+        "individual_content_sha256": "37e5123cf314b681dbb339d13614a104501dbcb19579631072d5b5d2b8aa9c48",
+        "strategy_top_level_logical_value_bytes": {
+          "strategy_run_id": 37729,
+          "run_id": 35236,
+          "source": 31501,
+          "market_snapshot_id": 61256,
+          "started_at": 44234,
+          "completed_at": 44234,
+          "strategy_count": 1301,
+          "candidate_count": 2590,
+          "decision_count": 3723,
+          "error_count": 1301,
+          "decisions": 1048553475,
+          "metadata": 198029,
+          "schema_version": 6505
+        },
+        "strategy_metadata_mirrors": {},
+        "invalid_index_entries": 0,
+        "coverage": "all aggregate elements and all individual namespace documents"
+      }
+    },
+    {
+      "phase2": "finished",
+      "evidence": {
+        "complete": true,
+        "elapsed_seconds": 517.061,
+        "peak_rss_kib": 558212
+      }
+    }
+  ]
+}

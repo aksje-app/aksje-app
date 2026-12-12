@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:16
+        image: postgres:18
         env:
           POSTGRES_DB: entry_exit_test
           POSTGRES_USER: test
@@ -183,8 +183,12 @@ jobs:
           pytest -q tests/test_storage_references.py tests/test_analysis_storage_references.py \
             tests/test_strategy_shared_references.py tests/test_oom_breadcrumb_history_budget.py \
             tests/test_nok_operator_storage_references.py tests/test_storage_reference_array_readers.py \
-            tests/test_report_run_retention.py \
-            tests/test_universe_cold_archive.py
+            tests/test_report_run_retention.py tests/test_repack_storage.py tests/test_logical_storage_transfer.py \
+            tests/test_universe_cold_archive.py tests/test_compact_history.py \
+            tests/test_history_storage_audit.py tests/test_canonical_report_storage.py \
+            tests/test_repository_reference_maintenance.py tests/test_repository_reference_batch.py \
+            tests/test_full_storage_audit.py tests/test_phase2_execution_plan.py \
+            tests/test_phase2_storage_worker.py tests/test_production_contract_audit.py
       - name: Production-mode NOK lifecycle and PC/mobile exports on isolated PostgreSQL
         env:
           PYTHONPATH: .

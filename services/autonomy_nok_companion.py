@@ -10,7 +10,7 @@ from typing import Mapping
 from repositories.application import MarketSnapshotRepository
 from services.economic_opening import digest
 from services import production_restart as control
-from services.storage_references import reference, referenced_fields, references_enabled, version_key
+from services.storage_references import reference, referenced_fields, strategy_references_enabled, version_key
 
 
 def preparation_key(chosen,run_id):
@@ -18,7 +18,7 @@ def preparation_key(chosen,run_id):
 
 
 def _encode_preparation(storage, prepared):
-    if not references_enabled(storage):
+    if not strategy_references_enabled(storage):
         return prepared
 
     fields = {}

@@ -20,7 +20,6 @@ KV_LIMITS = {
     "market_intelligence/summaries/": 30,
     "autonomous_orchestrator/runs/": 45,
     "autonomi_core/parallel_validation/": 45,
-    "autonomi_core/learning_reporting/": 10,
     "full_replay/": 60,
     "manual_background_jobs/history/": 30,
     "operations/diagnostics/": 30,
@@ -34,6 +33,12 @@ PROTECTED = [
     "portfolio", "trades", "positions", "decisions", "settings", "audit",
     "bounded_learning_observations",
 ]
+# Canonical results are historical evidence, not a bounded delivery cache.
+# Protect these namespaces independently of all legacy/safe mode switches.
+PROTECTED_PREFIXES = (
+    "autonomi_core/learning_reporting/",
+    "controlled_learning/v2/",
+)
 OVERSIZE_WARN_BYTES = 64 * 1024 * 1024
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off", ""}
@@ -118,7 +123,7 @@ def _save_state(state: dict[str, Any]) -> dict[str, Any]:
 
 def _is_protected_key(name: str) -> bool:
     lowered = str(name or "").lower()
-    return any(token in lowered for token in PROTECTED)
+    return lowered.startswith(PROTECTED_PREFIXES) or any(token in lowered for token in PROTECTED)
 
 
 def _oversize_documents(usage: dict[str, Any]) -> list[dict[str, Any]]:

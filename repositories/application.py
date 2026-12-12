@@ -298,12 +298,12 @@ class StrategyDecisionRepository(_StrategyResultRepository):
     def __init__(self, storage=None): super().__init__("strategy_decisions", storage=storage, id_field="decision_id")
 
     def upsert(self, row: Mapping[str, Any]) -> bool:
-        from services.storage_references import authoritative_postgres, references_enabled
+        from services.storage_references import authoritative_postgres, strategy_references_enabled
 
         if not authoritative_postgres(self.storage):
             return super().upsert(row)
         documents, immutable, mutations = {}, {}, {}
-        self._stage_items([row], documents, immutable, mutations, shared=references_enabled(self.storage))
+        self._stage_items([row], documents, immutable, mutations, shared=strategy_references_enabled(self.storage))
         return self.storage.write_json_documents(documents, immutable=immutable, mutate=mutations)
 
 
@@ -323,10 +323,10 @@ class StrategyRunRepository(_StrategyResultRepository):
         return self._publish(row, decisions)
 
     def _publish(self, row: Mapping[str, Any], decisions: StrategyDecisionRepository | None = None) -> bool:
-        from services.storage_references import referenced_fields, references_enabled
+        from services.storage_references import referenced_fields, strategy_references_enabled
 
         documents, immutable, mutations = {}, {}, {}
-        shared = references_enabled(self.storage)
+        shared = strategy_references_enabled(self.storage)
         decision_rows = row.get("decisions")
         decision_refs = None
         if decisions is not None:

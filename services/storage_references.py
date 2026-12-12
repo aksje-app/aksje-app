@@ -40,6 +40,16 @@ def references_enabled(storage) -> bool:
     )
 
 
+def strategy_references_enabled(storage) -> bool:
+    """Enable strategy/NOK references independently of other report formats."""
+    if references_enabled(storage):
+        return True
+    return (
+        os.getenv("STORAGE_STRATEGY_REFERENCES_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+        and authoritative_postgres(storage)
+    )
+
+
 def can_contain_references(name: str) -> bool:
     return name in {
         "market_intelligence/latest_run.json",
@@ -47,6 +57,7 @@ def can_contain_references(name: str) -> bool:
         "investment_pipeline/latest_run.json",
     } or name.startswith((
         _VERSION_PREFIX,
+        "autonomi_core/learning_reporting/results/",
         "autonomous_portfolio/nok_preparation/",
         "investment_pipeline/proposals/",
         "investment_pipeline/runs/",
