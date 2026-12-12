@@ -1,0 +1,40 @@
+services:
+  - type: cron
+    name: aksje-pr234-production-transfer
+    runtime: docker
+    region: ohio
+    plan: starter
+    autoDeployTrigger: "off"
+    schedule: "0 0 1 1 *"
+    dockerfilePath: ./Dockerfile.storage-transfer
+    envVars:
+      - key: TRANSFER_ACTION
+        value: preflight
+      - key: TRANSFER_SOURCE_RESOURCE_ID
+        value: dpg-dce9j96q1p3s73dpn0d0-a
+      - key: TRANSFER_SOURCE_DATABASE_URL
+        fromDatabase:
+          name: aksje-pr234-production-work-20261211
+          property: connectionString
+      - key: TRANSFER_SOURCE_HOST
+        fromDatabase:
+          name: aksje-pr234-production-work-20261211
+          property: host
+      - key: TRANSFER_SOURCE_DATABASE
+        fromDatabase:
+          name: aksje-pr234-production-work-20261211
+          property: database
+      - key: TRANSFER_DESTINATION_RESOURCE_ID
+        value: dpg-dce98l2fngtc73ca0hsg-a
+      - key: TRANSFER_DESTINATION_DATABASE_URL
+        fromDatabase:
+          name: aksje-paper-db-compact-20261211
+          property: connectionString
+      - key: TRANSFER_DESTINATION_HOST
+        fromDatabase:
+          name: aksje-paper-db-compact-20261211
+          property: host
+      - key: TRANSFER_DESTINATION_DATABASE
+        fromDatabase:
+          name: aksje-paper-db-compact-20261211
+          property: database
