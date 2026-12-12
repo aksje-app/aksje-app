@@ -1,0 +1,4 @@
+databases:
+  - name: aksje-pr234-compact-5gb-20261211
+    plan: 1c-4g
+    region: ohio
