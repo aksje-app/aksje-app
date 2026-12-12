@@ -323,9 +323,10 @@ def verify_runtime(destination):
     current_catalog = transfer.catalog(destination)
     with closing(transfer._read(destination)) as conn, conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout='15s'")
-        cur.execute("SELECT payload FROM public.app_kv_store WHERE name='runtime/identities.json'")
-        stored = cur.fetchone()
-        identities = json.loads(stored[0]) if stored else {}
+        cur.execute("""SELECT name,payload FROM public.app_kv_store
+                       WHERE name IN ('runtime/identities.json','scheduler/unattended_state.json')""")
+        documents = {name: json.loads(payload) for name, payload in cur.fetchall()}
+    identities = documents.get('runtime/identities.json', {})
     roles = {}
     for name in ('web', 'report_scheduler'):
         identity = identities.get(name, {})
@@ -333,9 +334,21 @@ def verify_runtime(destination):
         ready = (identity.get('commit') == PRODUCTION_COMMIT and bool(observed)
                  and datetime.fromisoformat(observed) >= since)
         roles[name] = {'verified': ready, 'observed_at': observed}
+    report = documents.get('scheduler/unattended_state.json', {})
+    scheduler = report.get('scheduler') or {}
+    runs = scheduler.get('runs')
+    report_count = len(runs) if isinstance(runs, list) else runs if type(runs) is int else None
+    started = report.get('started_at')
+    completed = report.get('completed_at')
+    cycle = {'state': report.get('state'), 'started_at': started, 'completed_at': completed,
+             'verified_after_rollout': bool(started and datetime.fromisoformat(started) >= since),
+             'database_ready': (report.get('database_preflight') or {}).get('ready'),
+             'cluster_aligned': (report.get('cluster_alignment') or {}).get('aligned'),
+             'due_jobs_state': scheduler.get('state'), 'reports_run': report_count,
+             'report_acceptance': (report.get('report_cycle_acceptance') or {}).get('status')}
     transfer.emit('runtime_result', {'status': 'PRODUCTION_DATABASE_RUNTIME_CHECK',
         'destination': destination.identity(), 'physical_bytes': current_catalog['physical_bytes'],
-        'production_commit': PRODUCTION_COMMIT, 'roles': roles})
+        'production_commit': PRODUCTION_COMMIT, 'roles': roles, 'report_cycle': cycle})
 
 
 def main():
