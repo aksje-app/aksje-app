@@ -25,7 +25,7 @@ services:
     autoDeployTrigger: "off"
     buildCommand: python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.lock && python tools/verify_dependency_lock.py && python tools/check_runtime_dependencies.py
     startCommand: python scheduled_runner.py
-    schedule: "0 0 1 1 *"
+    schedule: "*/30 * * * *"
     envVars:
       - key: DATABASE_URL
         fromDatabase:
