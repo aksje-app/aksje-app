@@ -12,6 +12,12 @@ services:
       generation: manual
     renderSubdomainPolicy: enabled
     envVars:
+      - key: STORAGE_STRATEGY_REFERENCES_ENABLED
+        value: "true"
+      - key: STORAGE_CANONICAL_REPORT_REFERENCES_ENABLED
+        value: "true"
+      - key: STORAGE_COMPACT_HISTORY_ENABLED
+        value: "true"
       - key: DATABASE_URL
         fromDatabase:
           name: aksje-pr234-compact-5gb-20261211
@@ -27,6 +33,12 @@ services:
     startCommand: python scheduled_runner.py
     schedule: "*/30 * * * *"
     envVars:
+      - key: STORAGE_STRATEGY_REFERENCES_ENABLED
+        value: "true"
+      - key: STORAGE_CANONICAL_REPORT_REFERENCES_ENABLED
+        value: "true"
+      - key: STORAGE_COMPACT_HISTORY_ENABLED
+        value: "true"
       - key: DATABASE_URL
         fromDatabase:
           name: aksje-pr234-compact-5gb-20261211
