@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: aksje-app
+    runtime: python
+    region: ohio
+    plan: standard
+    branch: main
+    autoDeployTrigger: "off"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python web_runner.py
+    previews:
+      generation: manual
+    renderSubdomainPolicy: enabled
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: aksje-pr234-compact-5gb-20261211
+          property: connectionString
+  - type: cron
+    name: aksje-app-report-scheduler
+    runtime: python
+    region: ohio
+    plan: standard
+    branch: main
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.lock && python tools/verify_dependency_lock.py && python tools/check_runtime_dependencies.py
+    startCommand: python scheduled_runner.py
+    schedule: "0 0 1 1 *"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: aksje-pr234-compact-5gb-20261211
+          property: connectionString
