@@ -12,6 +12,7 @@ DESTINATION = ('dpg-dce80a6gekts73au205g-a', 'aksje_pr234_compact_5gb_20261211')
 SOURCE = ('dpg-dce9j96q1p3s73dpn0d0-a', 'aksje_paper_db_8cdv')
 PREVIEW_ACTION = 'inspect-approved-destination'
 RESET_ACTION = 'reset-approved-destination'
+SPACE_ACTION = 'inspect-approved-space'
 MAX_SOURCE_BYTES = 2_500_000_000
 
 
@@ -37,7 +38,7 @@ def read_inventory(cur, endpoint):
 
 
 def run(action):
-    if action not in (PREVIEW_ACTION, RESET_ACTION):
+    if action not in (PREVIEW_ACTION, RESET_ACTION, SPACE_ACTION):
         raise transfer.SafetyError('Unknown destination reset operation')
     configuration = transfer.Config.from_env({**os.environ, 'TRANSFER_ACTION': 'preflight'})
     source, destination = configuration.source, configuration.destination
@@ -47,6 +48,9 @@ def run(action):
         raise transfer.SafetyError('The only disposable resource is the approved five-GB copy')
     if transfer.catalog(source)['physical_bytes'] >= MAX_SOURCE_BYTES:
         raise transfer.SafetyError('The verified compact source is no longer under 2.5 GB')
+    if action == SPACE_ACTION:
+        inspect_space(destination)
+        return
     before = transfer.catalog(destination)
     tables = sql.SQL(', ').join(sql.Identifier('public', name) for name in transfer.APP_TABLES)
     sequence = sql.Identifier('public', transfer.SEQUENCE)
@@ -97,6 +101,39 @@ def run(action):
         'destination': destination.identity(), 'database_bytes_before': initial_bytes,
         'database_bytes_after': empty['physical_bytes'], 'max_wal_size_bytes': empty['max_wal_size'],
     })
+
+
+
+def inspect_space(destination):
+    with closing(transfer._read(destination)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout='20s'")
+        plan, size = read_inventory(cur, destination)
+        if plan['objects']:
+            raise transfer.SafetyError('Application relations exist on the destination')
+        cur.execute("""
+            SELECT n.nspname,c.relname,pg_total_relation_size(c.oid),
+                   pg_get_userbyid(c.relowner)=current_user
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind IN ('r','m') AND NOT c.relisshared
+             ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 12
+        """)
+        relations = cur.fetchall()
+        cur.execute("""
+            SELECT pg_has_role(current_user,'pg_checkpoint','MEMBER'),
+                   has_function_privilege(current_user,
+                     'pg_catalog.pg_ls_waldir()','EXECUTE'),
+                   current_setting('checkpoint_timeout'),
+                   pg_size_bytes(current_setting('max_wal_size'))
+        """)
+        checkpoint, can_list_wal, timeout, max_wal = cur.fetchone()
+        wal = None
+        if can_list_wal:
+            cur.execute('SELECT count(*),coalesce(sum(size),0) FROM pg_ls_waldir()')
+            wal = cur.fetchone()
+        transfer.emit('space_result', {'status': 'DESTINATION_SPACE_INSPECTED',
+            'destination': plan['identity'], 'database_bytes': size, 'largest_relations': relations,
+            'checkpoint_role': checkpoint, 'checkpoint_timeout': timeout,
+            'max_wal_size_bytes': max_wal, 'wal_file_count_and_bytes': wal})
 
 
 def main():

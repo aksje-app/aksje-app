@@ -8,4 +8,4 @@ RUN pg_dump --version && pg_restore --version && python3 -c 'import psycopg2'
 ENV PYTHONUNBUFFERED=1 TRANSFER_ACTION=preflight
 USER postgres
 WORKDIR /operator
-ENTRYPOINT ["/bin/sh", "-c", "case \"$TRANSFER_ACTION\" in inspect-approved-destination|reset-approved-destination) exec python3 /operator/tools/reset_pr234_transfer_destination.py ;; *) exec python3 /operator/tools/logical_storage_transfer.py ;; esac"]
+ENTRYPOINT ["/bin/sh", "-c", "case \"$TRANSFER_ACTION\" in inspect-approved-destination|reset-approved-destination|inspect-approved-space) exec python3 /operator/tools/reset_pr234_transfer_destination.py ;; *) exec python3 /operator/tools/logical_storage_transfer.py ;; esac"]
