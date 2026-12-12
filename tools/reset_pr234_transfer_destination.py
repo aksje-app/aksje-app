@@ -327,6 +327,15 @@ def verify_runtime(destination):
                        WHERE name IN ('runtime/identities.json','scheduler/unattended_state.json',
                                       'super_portfolio/job_status.json')""")
         documents = {name: json.loads(payload) for name, payload in cur.fetchall()}
+        cur.execute("""SELECT r.relname, pg_total_relation_size(r.oid),
+                              pg_table_size(r.oid), pg_indexes_size(r.oid),
+                              stat.n_live_tup, stat.n_dead_tup, toast.n_dead_tup
+                       FROM pg_stat_user_tables stat
+                       JOIN pg_class r ON r.oid=stat.relid
+                       LEFT JOIN pg_stat_all_tables toast ON toast.relid=r.reltoastrelid
+                       WHERE stat.schemaname='public'
+                       ORDER BY pg_total_relation_size(r.oid) DESC""")
+        relations = cur.fetchall()
     identities = documents.get('runtime/identities.json', {})
     roles = {}
     for name in ('web', 'report_scheduler'):
@@ -351,6 +360,11 @@ def verify_runtime(destination):
     transfer.emit('runtime_result', {'status': 'PRODUCTION_DATABASE_RUNTIME_CHECK',
         'destination': destination.identity(), 'physical_bytes': current_catalog['physical_bytes'],
         'production_commit': PRODUCTION_COMMIT, 'roles': roles, 'report_cycle': cycle,
+        'relations': [{
+            'table': row[0], 'total_bytes': row[1], 'table_bytes': row[2], 'index_bytes': row[3],
+            'estimated_live_tuples': row[4], 'estimated_dead_tuples': row[5],
+            'estimated_dead_toast_tuples': row[6],
+        } for row in relations],
         'scheduled_simulation': {key: simulation.get(key) for key in
                                  ('state', 'phase', 'heartbeat_at', 'updated_at')}})
 
