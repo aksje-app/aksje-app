@@ -25,16 +25,16 @@ services:
           name: aksje-pr234-production-work-20261211
           property: database
       - key: TRANSFER_DESTINATION_RESOURCE_ID
-        value: dpg-dce98l2fngtc73ca0hsg-a
+        value: dpg-dce80a6gekts73au205g-a
       - key: TRANSFER_DESTINATION_DATABASE_URL
         fromDatabase:
-          name: aksje-paper-db-compact-20261211
+          name: aksje-pr234-compact-5gb-20261211
           property: connectionString
       - key: TRANSFER_DESTINATION_HOST
         fromDatabase:
-          name: aksje-paper-db-compact-20261211
+          name: aksje-pr234-compact-5gb-20261211
           property: host
       - key: TRANSFER_DESTINATION_DATABASE
         fromDatabase:
-          name: aksje-paper-db-compact-20261211
+          name: aksje-pr234-compact-5gb-20261211
           property: database
