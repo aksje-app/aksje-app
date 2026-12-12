@@ -2,6 +2,8 @@
 
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime
+import json
 import os
 
 import psycopg2
@@ -16,6 +18,8 @@ RESET_ACTION = 'reset-approved-destination'
 SPACE_ACTION = 'inspect-approved-space'
 STAGE_ACTION = 'stage-empty-receiver'
 REPLACE_ACTION = 'replace-empty-receiver'
+RUNTIME_ACTION = 'verify-cutover-runtime'
+PRODUCTION_COMMIT = 'de5220de29105388e864223fc48997318c5b38ae'
 STAGED_NAME = 'pr234_receiver_catalog_stage'
 SHADOW_NAME = 'pr234_receiver_empty_before_reclaim'
 CATALOG_FIELDS = ('profile', 'security', 'extensions', 'schema_catalog_sha256', 'counts')
@@ -44,7 +48,8 @@ def read_inventory(cur, endpoint):
 
 
 def run(action):
-    if action not in (PREVIEW_ACTION, RESET_ACTION, SPACE_ACTION, STAGE_ACTION, REPLACE_ACTION):
+    if action not in (PREVIEW_ACTION, RESET_ACTION, SPACE_ACTION, STAGE_ACTION, REPLACE_ACTION,
+                      RUNTIME_ACTION):
         raise transfer.SafetyError('Unknown destination reset operation')
     configuration = transfer.Config.from_env({**os.environ, 'TRANSFER_ACTION': 'preflight'})
     source, destination = configuration.source, configuration.destination
@@ -62,6 +67,9 @@ def run(action):
         return
     if action == REPLACE_ACTION:
         replace_receiver(destination)
+        return
+    if action == RUNTIME_ACTION:
+        verify_runtime(destination)
         return
     before = transfer.catalog(destination)
     tables = sql.SQL(', ').join(sql.Identifier('public', name) for name in transfer.APP_TABLES)
@@ -306,6 +314,28 @@ def replace_receiver(destination):
     transfer.emit('reclaim_result', {'status': 'EMPTY_RECEIVER_STORAGE_RECLAIMED',
         'destination': destination.identity(), 'database_bytes_before': baseline['physical_bytes'],
         'database_bytes_after': final['physical_bytes'], 'dropped_empty_database_oid': old_oid})
+
+
+def verify_runtime(destination):
+    since = datetime.fromisoformat(os.environ['TRANSFER_ROLLOUT_STARTED_AT'])
+    if since.tzinfo is None:
+        raise transfer.SafetyError('Expected a timezone-aware production rollout time')
+    current_catalog = transfer.catalog(destination)
+    with closing(transfer._read(destination)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout='15s'")
+        cur.execute("SELECT payload FROM public.app_kv_store WHERE name='runtime/identities.json'")
+        stored = cur.fetchone()
+        identities = json.loads(stored[0]) if stored else {}
+    roles = {}
+    for name in ('web', 'report_scheduler'):
+        identity = identities.get(name, {})
+        observed = identity.get('observed_at')
+        ready = (identity.get('commit') == PRODUCTION_COMMIT and bool(observed)
+                 and datetime.fromisoformat(observed) >= since)
+        roles[name] = {'verified': ready, 'observed_at': observed}
+    transfer.emit('runtime_result', {'status': 'PRODUCTION_DATABASE_RUNTIME_CHECK',
+        'destination': destination.identity(), 'physical_bytes': current_catalog['physical_bytes'],
+        'production_commit': PRODUCTION_COMMIT, 'roles': roles})
 
 
 def main():
