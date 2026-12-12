@@ -14,6 +14,8 @@ SOURCE = ('dpg-dce9j96q1p3s73dpn0d0-a', 'aksje_paper_db_8cdv')
 PREVIEW_ACTION = 'inspect-approved-destination'
 RESET_ACTION = 'reset-approved-destination'
 SPACE_ACTION = 'inspect-approved-space'
+STAGE_ACTION = 'stage-empty-receiver'
+STAGED_NAME = 'pr234_receiver_catalog_stage'
 MAX_SOURCE_BYTES = 2_500_000_000
 
 
@@ -39,7 +41,7 @@ def read_inventory(cur, endpoint):
 
 
 def run(action):
-    if action not in (PREVIEW_ACTION, RESET_ACTION, SPACE_ACTION):
+    if action not in (PREVIEW_ACTION, RESET_ACTION, SPACE_ACTION, STAGE_ACTION):
         raise transfer.SafetyError('Unknown destination reset operation')
     configuration = transfer.Config.from_env({**os.environ, 'TRANSFER_ACTION': 'preflight'})
     source, destination = configuration.source, configuration.destination
@@ -51,6 +53,9 @@ def run(action):
         raise transfer.SafetyError('The verified compact source is no longer under 2.5 GB')
     if action == SPACE_ACTION:
         inspect_space(destination)
+        return
+    if action == STAGE_ACTION:
+        stage_receiver(destination)
         return
     before = transfer.catalog(destination)
     tables = sql.SQL(', ').join(sql.Identifier('public', name) for name in transfer.APP_TABLES)
@@ -176,6 +181,60 @@ def clone_catalog(cur):
     cur.execute("""SELECT e.extname,e.extversion,e.extconfig,n.nspname,pg_get_userbyid(e.extowner)
         FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY 1""")
     return defaults, cur.fetchall()
+
+
+def stage_receiver(destination):
+    baseline = transfer.catalog(destination, empty=True)
+    if baseline['security']['database_role_settings'] != [['ALL_ROLES', ['TimeZone=utc']]]:
+        raise transfer.SafetyError('Unexpected database settings for empty receiver')
+    if baseline['physical_bytes'] < 250_000_000:
+        raise transfer.SafetyError('Receiver no longer needs an empty catalog rebuild')
+    with closing(transfer._read(destination)) as conn, conn, conn.cursor() as cur:
+        original_identity, _ = read_inventory(cur, destination)
+        cur.execute("""SELECT COALESCE(sum(pg_relation_size(oid,'main')
+                    +pg_relation_size(oid,'fsm')+pg_relation_size(oid,'vm')
+                    +pg_relation_size(oid,'init')),0)
+              FROM pg_class WHERE NOT relisshared AND relkind IN ('r','i','S','m','t')""")
+        registered_bytes = int(cur.fetchone()[0])
+        original_catalog = clone_catalog(cur)
+    if original_identity['objects'] or registered_bytes > 32 * 1024**2:
+        raise transfer.SafetyError('Registered relation storage exceeds the empty catalog limit')
+    with transfer._libpq_environment():
+        admin = psycopg2.connect(**{**destination.connection, 'dbname': 'postgres'})
+    with closing(admin):
+        admin.autocommit = True
+        with admin.cursor() as cur:
+            cur.execute("SET statement_timeout='45s'")
+            cur.execute("SET lock_timeout='3s'")
+            cur.execute("""SELECT oid, pg_get_userbyid(datdba)=current_user, datistemplate,
+                         datallowconn, datconnlimit, datacl IS NULL
+                    FROM pg_database WHERE datname=%s""", (destination.database,))
+            if cur.fetchone() != (original_identity['oid'], True, False, True, -1, True):
+                raise transfer.SafetyError('Receiver database flags are outside the reviewed defaults')
+            cur.execute("SELECT EXISTS (SELECT FROM pg_database WHERE datname=%s)", (STAGED_NAME,))
+            if cur.fetchone()[0]:
+                raise transfer.SafetyError('A staged catalog already exists')
+            cur.execute(sql.SQL('CREATE DATABASE {} TEMPLATE {} STRATEGY WAL_LOG').format(
+                sql.Identifier(STAGED_NAME), sql.Identifier(destination.database)))
+            cur.execute(sql.SQL("ALTER DATABASE {} SET TimeZone TO 'utc'").format(
+                sql.Identifier(STAGED_NAME)))
+    staged = replace(destination, database=STAGED_NAME,
+                     connection={**destination.connection, 'dbname': STAGED_NAME})
+    staged_catalog = transfer.catalog(staged, empty=True)
+    with closing(transfer._read(staged)) as conn, conn, conn.cursor() as cur:
+        staged_identity, _ = read_inventory(cur, staged)
+        if clone_catalog(cur) != original_catalog:
+            raise transfer.SafetyError('The staged PostgreSQL extension ownership or default ACL differs')
+    fields = ('profile', 'security', 'extensions', 'schema_catalog_sha256', 'counts')
+    if (staged_catalog['physical_bytes'] > 32 * 1024**2
+            or any(staged_catalog[key] != baseline[key] for key in fields)):
+        raise transfer.SafetyError('The staged empty catalog differs or is oversized')
+    manifest = {'destination': destination.identity(), 'original_oid': original_identity['oid'],
+                'staged_oid': staged_identity['oid'], 'profile': {key:baseline[key] for key in fields}}
+    transfer.emit('staged_result', {'status': 'EMPTY_RECEIVER_CATALOG_VERIFIED',
+        'manifest': transfer.repack._hash(manifest), 'original_oid': original_identity['oid'],
+        'staged_oid': staged_identity['oid'], 'size_before_bytes': baseline['physical_bytes'],
+        'staged_bytes': staged_catalog['physical_bytes'], 'registered_bytes': registered_bytes})
 
 
 def main():
