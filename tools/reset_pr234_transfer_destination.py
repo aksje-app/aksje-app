@@ -324,7 +324,8 @@ def verify_runtime(destination):
     with closing(transfer._read(destination)) as conn, conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout='15s'")
         cur.execute("""SELECT name,payload FROM public.app_kv_store
-                       WHERE name IN ('runtime/identities.json','scheduler/unattended_state.json')""")
+                       WHERE name IN ('runtime/identities.json','scheduler/unattended_state.json',
+                                      'super_portfolio/job_status.json')""")
         documents = {name: json.loads(payload) for name, payload in cur.fetchall()}
     identities = documents.get('runtime/identities.json', {})
     roles = {}
@@ -338,6 +339,7 @@ def verify_runtime(destination):
     scheduler = report.get('scheduler') or {}
     runs = scheduler.get('runs')
     report_count = len(runs) if isinstance(runs, list) else runs if type(runs) is int else None
+    simulation = documents.get('super_portfolio/job_status.json', {})
     started = report.get('started_at')
     completed = report.get('completed_at')
     cycle = {'state': report.get('state'), 'started_at': started, 'completed_at': completed,
@@ -348,7 +350,9 @@ def verify_runtime(destination):
              'report_acceptance': (report.get('report_cycle_acceptance') or {}).get('status')}
     transfer.emit('runtime_result', {'status': 'PRODUCTION_DATABASE_RUNTIME_CHECK',
         'destination': destination.identity(), 'physical_bytes': current_catalog['physical_bytes'],
-        'production_commit': PRODUCTION_COMMIT, 'roles': roles, 'report_cycle': cycle})
+        'production_commit': PRODUCTION_COMMIT, 'roles': roles, 'report_cycle': cycle,
+        'scheduled_simulation': {key: simulation.get(key) for key in
+                                 ('state', 'phase', 'heartbeat_at', 'updated_at')}})
 
 
 def main():
