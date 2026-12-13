@@ -5,7 +5,7 @@ services:
     runtime: python
     plan: starter
     region: ohio
-    schedule: "11 4 * * 0"
+    schedule: "17 4 * * *"
     buildCommand: python -m pip install --disable-pip-version-check --no-cache-dir "psycopg2-binary==2.9.12"
     startCommand: timeout --signal=TERM --kill-after=3s 60s python tools/compact_history_worker.py
     envVars:
@@ -24,3 +24,7 @@ services:
           envVarKey: DATABASE_URL
       - key: COMPACT_HISTORY_SCOPE
         value: autonomi_core/learning_reporting/results/
+      - key: COMPACT_HISTORY_MODE
+        value: scheduled
+      - key: COMPACT_HISTORY_AUTO_APPLY
+        value: "true"

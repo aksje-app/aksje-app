@@ -6231,6 +6231,12 @@ def render_system_admin_workspace(expanded=False):
             st.success("Midlertidig visningstilstand er ryddet. Ingen innstillinger, rapporter eller innlogging ble slettet.")
         _render_display_time_settings_v19220_rc8()
         _render_runtime_diagnostics_v19220_rc8()
+        if (current_user or {}).get("role") == "admin":
+            if st.toggle("Vis databasevedlikehold", key="show_database_maintenance_v3"):
+                from database_maintenance_ui import render_database_maintenance
+
+                st.subheader("Databasevedlikehold 3.0")
+                render_database_maintenance(st)
         _cron_settings = load_settings()
         _cron_status = cron_status_text()
         _is_full_stop = bool(_cron_status.get("vacation_mode"))
