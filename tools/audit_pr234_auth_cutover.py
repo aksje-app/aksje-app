@@ -17,9 +17,9 @@ TABLES = {"app_users": "username", "app_auth_sessions": "token_hash",
           "app_remember_tokens": "token"}
 
 
-def inventory(side):
+def inventory(side, *, live_binding=False):
     dsn = os.environ[f"TRANSFER_{side}_DATABASE_URL"]
-    host, expected_db = DATABASES[side]
+    host, expected_db = DATABASES["DESTINATION" if live_binding else side]
     url = urlsplit(dsn)
     if url.hostname != host or url.path != "/" + expected_db:
         raise ValueError("Unexpected Render database identity")
@@ -61,7 +61,8 @@ def authorization_bearing(row, users, now):
 
 
 def main():
-    old, new = inventory("SOURCE"), inventory("DESTINATION")
+    live_binding = os.getenv("REPORT_DATABASE_BINDING") == "true"
+    old, new = inventory("SOURCE", live_binding=live_binding), inventory("DESTINATION")
     results = {}
     now = datetime.now(timezone.utc)
     for table in TABLES:
@@ -75,6 +76,12 @@ def main():
                           "old_only": len(missing), "new_only": len(right.keys() - left.keys()),
                           "changed": len(changed), "old_effective_differences": len(effective)}
     ready = all(row["old_effective_differences"] == 0 for row in results.values())
+    if live_binding:
+        print(json.dumps({"audit": "report-database-binding",
+                          "resource_id": DATABASES["DESTINATION"][0],
+                          "both_connections_read_only_ok": bool(new["app_users"]) and ready,
+                          "user_count": len(new["app_users"])}), flush=True)
+        return 0 if ready and new["app_users"] else 1
     print(json.dumps({"audit": "auth-cutover", "ready": ready, "tables": results}), flush=True)
     return 0
 
