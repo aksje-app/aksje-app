@@ -19,9 +19,9 @@ def main():
     started = datetime.now(timezone.utc)
     try:
         result = run(storage, enabled=apply, now=started)
-    except Exception:
+    except Exception as error:
         if apply:
-            _record(storage, {'status': 'FAILED'})
+            _record(storage, {'status': 'FAILED', 'error_type': type(error).__name__})
         raise
     if apply:
         _record(storage, result)
