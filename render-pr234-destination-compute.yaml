@@ -3,6 +3,6 @@ projects:
     environments:
       - name: Production
         databases:
-          - name: aksje-pr234-compact-5gb-20261211
+          - name: aksje-paper-db
             plan: 0.5c-1g
             region: ohio
