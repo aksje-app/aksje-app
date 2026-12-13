@@ -97,7 +97,8 @@ def _backup_receipt(cursor, name, mode, source, stored, manifest, before_native,
     return key, cursor.fetchone()[0]
 
 
-def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SIZE):
+def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SIZE,
+        max_candidate_bytes=None):
     if scope not in codec.SCOPES or mode not in ('dry-run', 'dry-restore', 'apply', 'restore'):
         raise ValueError('Invalid maintenance scope or mode')
     if not storage.using_postgres() or storage.allow_local_fallback:
@@ -116,6 +117,7 @@ def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SI
               'scanned_wire_bytes': 0, 'scanned_native_value_bytes': 0,
               'database_bytes': 0, 'complete': False}
     start = monotonic()
+    candidate_bytes = 0
     # A dry run never locks or updates application data.
     with closing(storage._conn()) as conn:
         conn.set_session(readonly=True, isolation_level='REPEATABLE READ')
@@ -131,6 +133,10 @@ def run(storage, *, mode='dry-run', scope, after='', approval='', limit=BATCH_SI
                 if monotonic() - start >= TIME_BUDGET:
                     break
                 observation, candidate = _inspect(cursor, name, restore=restoring)
+                if candidate is not None:
+                    candidate_bytes += observation['wire_bytes']
+                    if max_candidate_bytes is not None and candidate_bytes > max_candidate_bytes:
+                        break
                 result['observations'].append(observation)
                 result['scanned_wire_bytes'] += observation['wire_bytes']
                 result['scanned_native_value_bytes'] += observation['native_value_bytes']
