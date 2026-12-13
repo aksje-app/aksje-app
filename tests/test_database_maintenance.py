@@ -42,20 +42,31 @@ def test_dashboard_shows_measured_sizes_and_stale_job_status(monkeypatch):
                'tables': {'public.app_kv_store': 1_900_000_000}}
     old = {'at': (now - timedelta(days=2)).isoformat(), 'database_bytes': 2_400_000_000,
            'tables': {'public.app_kv_store': 1_800_000_000}}
-    stale = {'at': old['at'], 'status': 'APPLIED'}
+    stale = {'at': old['at'], 'status': 'APPLIED', 'mode': 'apply', 'scanned': 6,
+             'candidates': 2, 'compressed': 2, 'passes': 0, 'native_bytes': 500_000}
     monkeypatch.setattr(view, 'dashboard_data', lambda *args, **kwargs: {
         'current': current, 'samples': [old], 'diagnostics': {},
         'compaction': {'latest': stale, 'success': stale}, 'safe_maintenance': {},
     })
     monkeypatch.setattr(view, 'StorageService', lambda **kwargs: type('Storage', (), {
-        'database_url': 'postgresql://user:secret@dpg-example-a/database',
+        'database_url': f'postgresql://user:secret@{view.PRODUCTION_RESOURCE}/database',
     })())
 
     calls = []
 
     class Dashboard:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
         def columns(self, count):
             return [self] * count
+
+        def tabs(self, labels):
+            calls.append(('tabs', labels))
+            return [self] * len(labels)
 
         def __getattr__(self, name):
             return lambda *args, **kwargs: calls.append((name, args, kwargs))
@@ -63,9 +74,48 @@ def test_dashboard_shows_measured_sizes_and_stale_job_status(monkeypatch):
     view.render_database_maintenance(Dashboard())
     assert ('metric', ('Fysisk databasestørrelse', '2,500 GB'), {}) in calls
     assert ('metric', ('Endring i perioden', '+100,000 MB'), {}) in calls
+    assert ('metric', ('Målt reduksjon ved flytting', '1,385 GB'), {}) in calls
     assert ('warning', ('Ingen vellykket kjøring innen forventet tid',), {}) in calls
-    assert any(name == 'line_chart' for name, _, _ in calls)
+    assert ('tabs', ['Oversikt', 'Jobber', 'Tabeller']) in calls
+    assert any(call[0] == 'line_chart' for call in calls)
     assert 'secret' not in str(calls)
+
+
+def test_run_history_is_bounded_and_keeps_errors():
+    at = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    previous = {'at': at.isoformat(), 'status': 'COMPLETE', 'records': 2}
+    state = {'latest': previous, 'success': previous}
+    assert maintenance.recent_receipts(state) == [previous]
+    for number in range(maintenance.RECEIPT_LIMIT + 2):
+        maintenance._receipt(state, at + timedelta(minutes=number + 1), 'FAILED', 'apply',
+                             successful=False, error='TimeoutError')
+    assert len(maintenance.recent_receipts(state)) == maintenance.RECEIPT_LIMIT
+    assert state['latest']['error'] == 'TimeoutError'
+    assert state['success'] == previous
+
+
+def test_dashboard_renders_in_streamlit(monkeypatch):
+    pytest.importorskip('streamlit')
+    from streamlit.testing.v1 import AppTest
+    import database_maintenance_ui as view
+
+    now = datetime.now(timezone.utc)
+    row = {'at': now.isoformat(), 'database_bytes': 2_500_000_000,
+           'tables': {'public.app_kv_store': 2_300_000_000}}
+    receipt = {'at': row['at'], 'status': 'COMPLETE', 'mode': 'apply',
+               'records': 20, 'archived': 20, 'logical_bytes': 100000}
+    monkeypatch.setattr(view, 'dashboard_data', lambda *args, **kwargs: {
+        'current': row, 'samples': [row], 'diagnostics': {'latest': receipt, 'success': receipt},
+        'compaction': {}, 'safe_maintenance': {},
+    })
+    app = AppTest.from_string(
+        'import streamlit as st\n'
+        'from database_maintenance_ui import render_database_maintenance\n'
+        'render_database_maintenance(st)\n'
+    ).run()
+    assert not app.exception
+    assert [tab.label for tab in app.tabs] == ['Oversikt', 'Jobber', 'Tabeller']
+    assert app.metric[0].value == '2,500 GB'
 
 
 def test_scheduled_compaction_resumes_and_is_reversible(tmp_path, monkeypatch):

@@ -3,15 +3,18 @@
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
+from time import monotonic
 
 from services import compact_history_codec as codec
 from services import compact_history_maintenance as compact
+from services.diagnostic_retention import STATE as DIAGNOSTIC_TOTALS
 from services.diagnostic_retention import _bound
 
 
 DIAGNOSTICS = 'maintenance/database_v3/diagnostics.json'
 COMPACTION = 'maintenance/database_v3/compaction.json'
 HISTORY_LIMIT = 56
+RECEIPT_LIMIT = 32
 SAMPLE_INTERVAL = timedelta(hours=6)
 SCHEDULED_SCOPE = codec.SCOPES[0]
 COMPACTION_LOCK = 1245524312
@@ -35,16 +38,31 @@ def _measure(cursor, timestamp):
     cursor.execute('SELECT pg_database_size(current_database())')
     size = cursor.fetchone()[0]
     cursor.execute("""
-        SELECT n.nspname || '.' || c.relname, pg_total_relation_size(c.oid)
+        SELECT n.nspname || '.' || c.relname, pg_total_relation_size(c.oid),
+               pg_indexes_size(c.oid),
+               CASE WHEN c.reltoastrelid <> 0 THEN pg_total_relation_size(c.reltoastrelid) ELSE 0 END
         FROM pg_class AS c JOIN pg_namespace AS n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relkind IN ('r','m')
         ORDER BY 2 DESC, 1 LIMIT 30
     """)
-    return {'at': timestamp.isoformat(), 'database_bytes': size, 'tables': dict(cursor.fetchall())}
+    rows = cursor.fetchall()
+    return {'at': timestamp.isoformat(), 'database_bytes': size,
+            'tables': {name: total for name, total, _, _ in rows},
+            'table_details': {name: {'indexes': indexes, 'toast': toast} for name, _, indexes, toast in rows}}
+
+
+def recent_receipts(state):
+    history = state.get('runs')
+    if history is not None:
+        return history
+    # Preserve the last known receipts from the first 3.0 rollout.
+    return list({receipt['at']: receipt for receipt in (state.get('success'), state.get('latest'))
+                 if receipt and 'at' in receipt}.values())
 
 
 def _receipt(state, now, status, mode, *, successful, **counts):
     receipt = {'at': now.isoformat(), 'status': status, 'mode': mode, **counts}
+    state['runs'] = [*recent_receipts(state), receipt][-RECEIPT_LIMIT:]
     state['latest'] = receipt
     if successful:
         state['success'] = receipt
@@ -60,7 +78,8 @@ def record_diagnostics(storage, result, *, applied, now):
                  successful=status in {'COMPLETE', 'CHECKPOINTED', 'DRY_RUN'},
                  records=sum(row.get('rows', 0) for row in streams),
                  archived=sum(row.get('archived_rows', 0) for row in streams),
-                 logical_bytes=sum(row.get('logical_bytes', 0) for row in streams))
+                 logical_bytes=sum(row.get('logical_bytes', 0) for row in streams),
+                 duration=result.get('seconds'), error=result.get('error_type'))
         samples = state.get('samples', [])
         if not samples or now - datetime.fromisoformat(samples[-1]['at']) >= SAMPLE_INTERVAL:
             samples = [*samples, _measure(cursor, now)]
@@ -74,6 +93,7 @@ def run_scheduled_compaction(storage, *, scope, apply, limit=compact.BATCH_SIZE,
     if not storage.using_postgres() or storage.allow_local_fallback:
         raise ValueError('Scheduled compaction requires authoritative PostgreSQL')
     now = now or datetime.now(timezone.utc)
+    started = monotonic()
     mode = 'apply' if apply else 'observe'
     with closing(storage._conn()) as connection:
         with connection, connection.cursor() as cursor:
@@ -95,7 +115,8 @@ def run_scheduled_compaction(storage, *, scope, apply, limit=compact.BATCH_SIZE,
         except Exception as error:
             with connection, connection.cursor() as cursor:
                 _bound(cursor)
-                _receipt(state, now, 'FAILED', mode, successful=False, error=type(error).__name__)
+                _receipt(state, now, 'FAILED', mode, successful=False,
+                         duration=round(monotonic() - started, 2), error=type(error).__name__)
                 _put(cursor, COMPACTION, state)
             raise
 
@@ -108,7 +129,7 @@ def run_scheduled_compaction(storage, *, scope, apply, limit=compact.BATCH_SIZE,
                  scanned=result.get('scanned', 0), candidates=len(checked.get('documents', [])),
                  compressed=len(result.get('documents', [])) if status == 'APPLIED' else 0,
                  native_bytes=result.get('native_value_bytes_released', 0),
-                 passes=state.get(mode, progress)['passes'])
+                 passes=state.get(mode, progress)['passes'], duration=round(monotonic() - started, 2))
         with connection, connection.cursor() as cursor:
             _bound(cursor)
             _put(cursor, COMPACTION, state)
@@ -129,4 +150,5 @@ def dashboard_data(storage, *, now=None):
             compaction = _get(cursor, COMPACTION)
             return {'current': _measure(cursor, now), 'samples': diagnostics.get('samples', []),
                     'diagnostics': diagnostics, 'compaction': compaction,
+                    'diagnostic_totals': _get(cursor, DIAGNOSTIC_TOTALS),
                     'safe_maintenance': _get(cursor, STATE_KEY)}

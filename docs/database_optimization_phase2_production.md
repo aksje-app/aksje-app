@@ -4,6 +4,8 @@
 
 Open **Innstillinger → System/admin → Vis databasevedlikehold** as an administrator. The page shows the current PostgreSQL size, up to 14 days of six-hour samples, changes per table, and the latest attempts and successful runs for the diagnostic and compaction jobs. Render's disk metric remains the source for volume usage and free space because it also includes WAL and cluster files.
 
+The **Oversikt**, **Jobber** and **Tabeller** tabs separate physical size from the job results. The production view shows the measured cutover reduction and the size change since that measurement. Job receipts retain the last 32 attempts per job with mode, result and error type, and the dashboard shows the most recent 12 per job. The table view shows indexes and TOAST alongside total physical size.
+
 The existing history job runs at 04:17 UTC. In scheduled mode, it resumes from its last completed batch. Automatic apply is limited to Learning Reporting results, up to six documents and 32 MiB of candidate input per run. The existing manifest, byte-exact restore, row locks and net storage checks also apply to scheduled runs. Disable `COMPACT_HISTORY_AUTO_APPLY` to keep running the audit and advancing its separate observation cursor.
 
 Deploy compatible readers before enabling the scheduled writer. Synchronize the existing history and diagnostic jobs to deploy the workers that record the dashboard data. An empty history is expected until the first successful diagnostic job. Payload savings are recorded separately from physical database growth. Any full physical rewrite continues through the reviewed maintenance procedure in [storage_repack.md](storage_repack.md).
