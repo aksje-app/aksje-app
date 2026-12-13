@@ -9,8 +9,16 @@ services:
     dockerfilePath: ./Dockerfile.storage-transfer
     envVars:
       - key: TRANSFER_ACTION
-        value: closed
+        value: audit-auth-cutover
+      - key: REPORT_DATABASE_BINDING
+        value: "true"
       - key: TRANSFER_SOURCE_DATABASE_URL
-        value: ""
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: AUTH_DATABASE_URL
       - key: TRANSFER_DESTINATION_DATABASE_URL
-        value: ""
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: DATABASE_URL
