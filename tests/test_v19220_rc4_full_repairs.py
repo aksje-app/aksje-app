@@ -217,5 +217,9 @@ def test_global_navigation_removes_legacy_sensitive_query_keys() -> None:
     assert st.query_params["aa_nav"] == "analysis"
 
 
-def test_sidebar_fallback_copy_is_identical() -> None:
-    assert (ROOT / "ui_sidebar_stable.py").read_bytes() == (ROOT / "tools" / "ui_sidebar_stable.py").read_bytes()
+def test_sidebar_uses_one_implementation() -> None:
+    import ui_sidebar_stable
+    from tools import ui_sidebar_stable as legacy_sidebar
+
+    assert legacy_sidebar.render_stable_sidebar_v18641 is ui_sidebar_stable.render_stable_sidebar_v18641
+    assert legacy_sidebar.inject_rc16_final_sidebar_lock is ui_sidebar_stable.inject_rc16_final_sidebar_lock

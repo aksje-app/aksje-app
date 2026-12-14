@@ -1,21 +1,14 @@
 from pathlib import Path
 
 from ui_library.shell import render_shell
+from tests.test_mobile_native_navigation import Fake
 
 ROOT = Path(__file__).resolve().parents[1]
 
-class Recorder:
-    def __init__(self):
-        self.blocks = []
-    def markdown(self, value, **_kwargs):
-        self.blocks.append(str(value))
-
-def test_direct_quality_menu_link_is_rendered():
-    recorder = Recorder()
-    assert render_shell(recorder, "quality_valuation") == "quality"
-    html = "\n".join(recorder.blocks)
-    assert html.count("?aa_nav=quality_valuation") >= 2
-    assert "Kvalitet" in html
+def test_direct_quality_menu_link_is_rendered_in_market():
+    st = Fake("aa_area_nav_quality")
+    assert render_shell(st, "quality_valuation") == "quality"
+    assert st.query_params["aa_nav"] == "quality_valuation"
 
 def test_direct_quality_route_preselects_quality_view():
     source = (ROOT / "app.py").read_text(encoding="utf-8")

@@ -20,7 +20,6 @@ version = (ROOT / "app_version.py").read_text(encoding="utf-8")
 app = (ROOT / "app.py").read_text(encoding="utf-8")
 overview = (ROOT / "pages" / "overview.py").read_text(encoding="utf-8")
 portfolio = (ROOT / "pages" / "super_portfolio.py").read_text(encoding="utf-8")
-shell = (ROOT / "ui_library" / "shell.py").read_text(encoding="utf-8")
 layout = (ROOT / "workspace_layout.py").read_text(encoding="utf-8")
 navigation = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
 
@@ -70,7 +69,8 @@ elif 'APP_VERSION = "v19.22.0-rc16.34q"' in version_lines:
 else:
     assert ('PREVIOUS_APP_VERSION = "v19.22.0-rc16.34o"' if 'APP_VERSION = "v19.22.0-rc16.34p"' in version_lines else 'PREVIOUS_APP_VERSION = "v19.22.0-rc16.34n"' if 'APP_VERSION = "v19.22.0-rc16.34o"' in version_lines else 'PREVIOUS_APP_VERSION = "v19.22.0-rc16.34m"' if 'APP_VERSION = "v19.22.0-rc16.34n"' in version_lines else 'PREVIOUS_APP_VERSION = "v19.22.0-rc16.34l"' if 'APP_VERSION = "v19.22.0-rc16.34m"' in version_lines else 'PREVIOUS_APP_VERSION = "v19.22.0-rc16.34k"' if 'APP_VERSION = "v19.22.0-rc16.34l"' in version_lines else 'PREVIOUS_APP_VERSION = "v19.22.0-rc16.34j"' if 'APP_VERSION = "v19.22.0-rc16.34k"' in version_lines else 'PREVIOUS_APP_VERSION = "v19.22.0-rc16.34i"') in version_lines
 
-assert '"super_portfolio":"market"' in shell
+from ui_library.shell import canonical_shell_route
+assert canonical_shell_route("super_portfolio") == "market"
 assert '"🌍 Super Portfolio": "market"' in navigation
 assert '("🌍 Super Portfolio", _render_super_portfolio_market_panel_v1934b)' in layout
 

@@ -28,7 +28,6 @@ quality = (ROOT / "quality_valuation_ui.py").read_text(encoding="utf-8")
 overview = (ROOT / "pages" / "overview.py").read_text(encoding="utf-8")
 portfolio = (ROOT / "pages" / "super_portfolio.py").read_text(encoding="utf-8")
 report = (ROOT / "public_report_ui.py").read_text(encoding="utf-8")
-shell = (ROOT / "ui_library" / "shell.py").read_text(encoding="utf-8")
 
 version_lines = {line.strip() for line in version.splitlines()}
 assert (
@@ -110,6 +109,7 @@ assert (
 )
 assert ('st.code(returning_report_url' in portfolio or 'st.code(report_link' in portfolio)
 assert 'with_report_return(report_url, "portfolio")' not in portfolio
-assert ('"super_portfolio":"autonomy"' in shell or '"super_portfolio":"market"' in shell)
+from ui_library.shell import canonical_shell_route
+assert canonical_shell_route("super_portfolio") == "market"
 
 print("rc16.34a Production Readiness Audit gate OK")

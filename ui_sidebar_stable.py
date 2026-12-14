@@ -349,25 +349,36 @@ def render_stable_sidebar_v18641(st, current_user, render_user_admin):
 
     st.sidebar.markdown("<div class='sidebar-section-title'>Navigasjon</div>", unsafe_allow_html=True)
     mode = _render_daily_mode_selector_v19022(st, current_user)
-    try:
-        from daily_user_experience import navigation_for_mode
-        navigation = navigation_for_mode(mode)
-    except Exception:
-        navigation = {"primary": (("🏠", "Oversikt", "dashboard"), ("📈", "Analyse", "analysis")), "more": ()}
+    from ui_library.shell import MAIN_ROUTES, navigate_to, use_v2_shell
 
-    for _icon, _label, _nav in navigation.get("primary", ()):
-        _sidebar_nav_button_v18650(st, f"{_icon} {_label}", _nav, f"sidebar_nav_v19022_{_nav}")
-    more_items = tuple(navigation.get("more", ()) or ())
-    if more_items:
-        with st.sidebar.expander("☰ Mer", expanded=False):
-            for _icon, _label, _nav in more_items:
-                if st.button(f"{_icon} {_label}", key=f"sidebar_more_v19022_{_nav}_{_label}", width="stretch"):
-                    _sidebar_nav_set_v18650(st, _nav)
+    if use_v2_shell():
+        for item in MAIN_ROUTES:
+            st.sidebar.button(
+                f"{item.icon} {item.label}",
+                key=f"sidebar_nav_v19022_{item.target}",
+                width="stretch",
+                on_click=navigate_to,
+                args=(st, item.target),
+            )
+    else:
+        try:
+            from daily_user_experience import navigation_for_mode
+            navigation = navigation_for_mode(mode)
+        except Exception:
+            navigation = {"primary": (("🏠", "Oversikt", "dashboard"), ("📈", "Analyse", "analysis")), "more": ()}
+
+        for _icon, _label, _nav in navigation.get("primary", ()):
+            _sidebar_nav_button_v18650(st, f"{_icon} {_label}", _nav, f"sidebar_nav_v19022_{_nav}")
+        more_items = tuple(navigation.get("more", ()) or ())
+        if more_items:
+            with st.sidebar.expander("☰ Mer", expanded=False):
+                for _icon, _label, _nav in more_items:
+                    if st.button(f"{_icon} {_label}", key=f"sidebar_more_v19022_{_nav}_{_label}", width="stretch"):
+                        _sidebar_nav_set_v18650(st, _nav)
 
     st.sidebar.markdown("<div class='sidebar-section-title sidebar-section-title-account'>Konto</div>", unsafe_allow_html=True)
     render_user_admin(current_user)
 
-    # Admin/Drift skal ikke renderes i venstremeny. De styres fra toppmenyen.
     return bool(st.session_state.get("show_drift_controls_v18647", False))
 
 _SIDEBAR_CSS_V18641 = """
