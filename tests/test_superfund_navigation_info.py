@@ -50,9 +50,9 @@ def test_native_click_lease_wins_over_stale_start_url_and_panel():
 
 
 def test_all_visible_shell_links_are_supported_on_new_session():
-    from ui_library.shell import ADVANCED_ROUTES, AREA_ROUTES, MAIN_ROUTES
+    from ui_library.shell import AREA_ROUTES, MAIN_ROUTES
 
-    for item in MAIN_ROUTES + ADVANCED_ROUTES:
+    for item in MAIN_ROUTES:
         assert is_supported_deep_link_nav(item.target), item.slug
     for routes in AREA_ROUTES.values():
         for item in routes:

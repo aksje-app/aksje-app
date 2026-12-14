@@ -27,6 +27,7 @@ AREA_ROUTES = {
     ),
     "market": (
         ShellRoute("quality", "Kvalitet", "quality_valuation", "◆"),
+        ShellRoute("ai", "Analyseverktøy", "ai", "◆"),
         ShellRoute("top_picks", "Top Picks", "top_picks", "★"),
         ShellRoute("findings", "Funn", "findings", "▥"),
         ShellRoute("alpha_radar", "Alpha Radar", "alpha_radar", "⌁"),
@@ -36,6 +37,7 @@ AREA_ROUTES = {
         ShellRoute("super_portfolio", "Super Portfolio", "super_portfolio", "◈"),
         ShellRoute("paper", "Paper Trading", "paper_trading", "◇"),
         ShellRoute("autonomous_portfolio", "Autonom portefølje", "autonomous_portfolio", "◈"),
+        ShellRoute("autonomy", "Autonomi og strategier", "autonomy", "◈"),
     ),
     "operations": (
         ShellRoute("job_schedule", "Planlegger", "job_schedule", "◷"),
@@ -45,15 +47,14 @@ AREA_ROUTES = {
         ShellRoute("database", "Databasevedlikehold", "database_maintenance", "▤"),
     ),
 }
-ADVANCED_ROUTES = (
-    ShellRoute("autonomy", "Autonomi og strategier", "autonomy", "◈"),
-    ShellRoute("analysis", "AI Kandidattest", "analysis", "◇"),
-    ShellRoute("ai", "AI-verktøy", "ai", "◆"),
-    ShellRoute("long_engine", "Long Engine", "long_engine", "⌁"),
-)
+AREA_SECTIONS = {
+    "market": ("Signaler", {"top_picks", "findings", "alpha_radar"}),
+    "portfolio": ("Autonomi", {"autonomous_portfolio", "autonomy"}),
+    "operations": ("Jobber og varsler", {"job_schedule", "alerts", "approvals"}),
+}
 _LEGACY_TARGETS = {
     item.slug: item.target
-    for item in (*MAIN_ROUTES, *ADVANCED_ROUTES, *(route for routes in AREA_ROUTES.values() for route in routes))
+    for item in (*MAIN_ROUTES, *(route for routes in AREA_ROUTES.values() for route in routes))
 }
 
 # Keep page routing distinct from the selected navigation area. In particular
@@ -95,6 +96,16 @@ def navigation_area(route: str, state) -> str:
             return "reports"
         if workspace in {"operations", "orchestrator"}:
             return "operations"
+        return "portfolio"
+    if target == "control_center":
+        group = state.get("ai_control_center_group_v1863aj")
+        if group == "System":
+            return "operations"
+        panel = state.get("ai_control_center_active_panel_v1863aj") or ""
+        if "Porteføljeanalyse" in panel:
+            return "portfolio"
+        return "market"
+    if target == "ai":
         return "market"
     page = canonical_shell_route(target)
     return {"superfund": "portfolio", "quality": "market"}.get(page, page)
@@ -121,6 +132,9 @@ def navigate_to(st_module, target: str) -> None:
     state.pop("autonomy_workspace_route_lease_v19220_rc12", None)
     state["mobile_nav_last_choice_v19015"] = target
     state.pop("show_interim_research_findings", None)
+    if target == "autonomy":
+        state["autonomy_core_workspace_slug_v1882"] = "overview"
+        state["autonomy_core_workspace_active_slug_v19220_rc7"] = "overview"
     from navigation_state import queue_global_navigation_route_v19220_rc14, set_global_navigation_state
 
     queue_global_navigation_route_v19220_rc14(
@@ -162,25 +176,26 @@ def render_shell(st_module, route: str, status=None) -> str:
                         on_click=navigate_to, args=(st_module, item.target),
                     )
 
-    # Contextual shortcuts are shared by desktop and mobile. Only the
-    # selected destination is rendered, including expensive admin views.
+    # Contextual choices use the same destinations on mobile and desktop.
+    def render_shortcuts(items):
+        for offset in range(0, len(items), 3):
+            for col, item in zip(st_module.columns(3, gap="small"), items[offset:offset + 3]):
+                with col:
+                    st_module.button(
+                        item.label, key=f"aa_area_nav_{item.slug}", width="stretch",
+                        on_click=navigate_to, args=(st_module, item.target),
+                    )
+
     is_admin = bool((status or {}).get("is_admin"))
     shortcuts = [item for item in AREA_ROUTES.get(area, ()) if item.slug != "database" or is_admin]
+    section, grouped_slugs = AREA_SECTIONS.get(area, ("", set()))
     if shortcuts:
         with st_module.container(key="aa_area_nav"):
-            for offset in range(0, len(shortcuts), 3):
-                row = shortcuts[offset:offset + 3]
-                for col, item in zip(st_module.columns(3, gap="small"), row):
-                    with col:
-                        st_module.button(
-                            item.label, key=f"aa_area_nav_{item.slug}", width="stretch",
-                            on_click=navigate_to, args=(st_module, item.target),
-                        )
-    if area == "market" and hasattr(st_module, "expander"):
-        with st_module.expander("Avansert", expanded=False):
-            for item in ADVANCED_ROUTES:
-                st_module.button(
-                    item.label, key=f"aa_advanced_nav_{item.slug}", width="stretch",
-                    on_click=navigate_to, args=(st_module, item.target),
-                )
+            render_shortcuts([item for item in shortcuts if item.slug not in grouped_slugs])
+            grouped = [item for item in shortcuts if item.slug in grouped_slugs]
+            if grouped and hasattr(st_module, "expander"):
+                with st_module.expander(section, expanded=any(item.target == route for item in grouped)):
+                    render_shortcuts(grouped)
+            elif grouped:
+                render_shortcuts(grouped)
     return current

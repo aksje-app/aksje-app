@@ -58,7 +58,12 @@ def render_progress(st, status):
         try:
             start=datetime.fromisoformat(status['started_at']).replace(tzinfo=timezone.utc) if '+' not in status['started_at'] else datetime.fromisoformat(status['started_at'])
             end=datetime.fromisoformat(status['updated_at']) if state not in ('RUNNING','QUEUED') and status.get('updated_at') else datetime.now(timezone.utc)
-            st.caption(f"Tidsbruk: {max(0,int((end-start).total_seconds()))} sekunder")
+            seconds = max(0, int((end - start).total_seconds()))
+            minutes, seconds = divmod(seconds, 60)
+            hours, minutes = divmod(minutes, 60)
+            duration = f"{hours} t {minutes} min" if hours else (f"{minutes} min {seconds} sek" if minutes else f"{seconds} sek")
+            timing_label = "Tidsbruk ved siste status" if state == "UNCONFIRMED" else "Tidsbruk"
+            st.caption(f"{timing_label}: {duration}")
         except (ValueError, TypeError): pass
     if status.get('last_progress_at'):st.caption('Siste fremdrift: '+status['last_progress_at'])
     if status.get('checked_at'):st.caption('Siste forsøk: '+status['checked_at'])
@@ -100,43 +105,85 @@ def work_status(st, label, **kwargs):
         _save(record)
 
 
+def _last_known_work(row, now):
+    """Treat an old heartbeat as an unknown outcome and keep the recorded step."""
+    if row.get("state") not in {"RUNNING", "QUEUED", "STOP_REQUESTED"}:
+        return row
+    raw = row.get("heartbeat_at") or row.get("last_progress_at") or row.get("updated_at") or row.get("started_at")
+    try:
+        updated = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        age = (now - updated).total_seconds()
+    except (ValueError, TypeError):
+        age = None
+    if age is not None and 0 <= age <= 45 * 60:
+        return row
+    return {
+        **row, "state": "UNCONFIRMED", "updated_at": raw,
+        "message": "Ingen fersk status. Viser siste registrerte steg.",
+        "last_progress_at": raw,
+    }
+
+
 def render_recent_work(st):
     from services.storage_service import get_storage_service
-    rows=get_storage_service().read_json('work_progress/recent.json',{}) or {}
+    rows = get_storage_service().read_json("work_progress/recent.json", {}) or {}
     if rows:
-        with st.expander('Arbeid og ventestatus'):
-            for row in sorted(rows.values(),key=lambda r:r.get('updated_at',''),reverse=True)[:8]:
-                # Persisted RUNNING means last known state, not a claim that a
-                # browser worker survived disconnect. Never silently mark it done.
-                if row.get('state')=='RUNNING': row={**row,'message':'Sist registrert som aktiv. Ingen bekreftet sluttstatus ennå.'}
-                render_progress(st,row)
+        now = datetime.now(timezone.utc)
+        with st.expander("Arbeid og historikk"):
+            for row in sorted(rows.values(), key=lambda item: item.get("updated_at", ""), reverse=True)[:8]:
+                render_progress(st, _last_known_work(row, now))
 
 
 def render_live_work(st):
-    """Read status only. The fragment never starts or reconciles workers."""
+    """Read job status once and show current work and recent outcomes together."""
     from services.storage_service import get_storage_service
-    storage=get_storage_service()
-    statuses=[]
-    for key,label in (('super_portfolio/job_status.json','Superportefølje'),('superfund/job.json','Superfond'),('paper_trading/scanner_status.json','Paper / Autonomi-skanning')):
-        row=storage.read_json(key,{}) or {}
-        if row.get('state') in ('RUNNING','QUEUED','PARTIAL','PARTIAL_CHECKPOINT','PAUSED','DEFERRED_CAPACITY','DEFERRED_BUSY'):
-            if label=='Superfond':
-                index=storage.read_json('superfund/catalog_index.json',{}) or {}
-                total=sum(max(1,(int(v)+99)//100) for v in index.get('totals',{}).values()) if len(index.get('totals',{}))==2 else None
-                row={**row,'completed':len(index.get('pages',{})),'total':total}
-            if label=='Paper / Autonomi-skanning':
-                row={**row,'completed':row.get('tickers_processed'),'total':row.get('tickers_total'),'phase':row.get('current_ticker') or row.get('state')}
-            statuses.append({**row,'label':label})
-    manual=storage.read_json('manual_background_jobs/active.json',{}) or {}
-    if manual.get('state') in ('QUEUED','RUNNING','STOP_REQUESTED') and manual.get('execution_id'):
-        row=storage.read_json('manual_background_jobs/runs/'+manual['execution_id']+'.json',{}) or {}
-        statuses.append({**row,'label':row.get('job_name','Rapport / analyse')})
-    rows=storage.read_json('work_progress/recent.json',{}) or {}
-    active=[r for r in rows.values() if r.get('state')=='RUNNING'][-6:]
-    if statuses or active:
-        with st.expander('Pågående arbeid og ventestatus',expanded=True):
-            for row in statuses+active:render_progress(st,row)
-    render_recent_work(st)
+
+    storage = get_storage_service()
+    statuses = []
+    now = datetime.now(timezone.utc)
+    for key, label in (
+        ("super_portfolio/job_status.json", "Superportefølje"),
+        ("superfund/job.json", "Superfond"),
+        ("paper_trading/scanner_status.json", "Paper / Autonomi-skanning"),
+    ):
+        row = storage.read_json(key, {}) or {}
+        if row.get("state") not in {
+            "RUNNING", "QUEUED", "PARTIAL", "PARTIAL_CHECKPOINT", "PAUSED", "DEFERRED_CAPACITY", "DEFERRED_BUSY",
+        }:
+            continue
+        if label == "Superfond":
+            index = storage.read_json("superfund/catalog_index.json", {}) or {}
+            totals = index.get("totals", {})
+            total = sum(max(1, (int(value) + 99) // 100) for value in totals.values()) if len(totals) == 2 else None
+            row = {**row, "completed": len(index.get("pages", {})), "total": total}
+        elif label == "Paper / Autonomi-skanning":
+            row = {
+                **row, "completed": row.get("tickers_processed"), "total": row.get("tickers_total"),
+                "phase": row.get("current_ticker") or row.get("state"),
+                "last_progress_at": row.get("heartbeat_at"),
+            }
+        statuses.append(_last_known_work({**row, "label": label}, now))
+    manual = storage.read_json("manual_background_jobs/active.json", {}) or {}
+    execution_id = manual.get("execution_id")
+    if manual.get("state") in {"QUEUED", "RUNNING", "STOP_REQUESTED"} and execution_id:
+        row = storage.read_json("manual_background_jobs/runs/" + execution_id + ".json", {}) or manual
+        statuses.append(_last_known_work({**row, "label": row.get("job_name", "Rapport / analyse")}, now))
+    rows = storage.read_json("work_progress/recent.json", {}) or {}
+    recent = sorted(rows.values(), key=lambda row: row.get("updated_at", ""), reverse=True)[:8]
+    combined = statuses + [_last_known_work(row, now) for row in recent]
+    if combined:
+        live_states = {"RUNNING", "QUEUED", "STOP_REQUESTED"}
+        active = [row for row in combined if row.get("state") in live_states]
+        history = [row for row in combined if row.get("state") not in live_states]
+        with st.expander("Arbeid og historikk", expanded=bool(active)):
+            if active:
+                st.caption("Pågående arbeid")
+                for row in active:
+                    render_progress(st, row)
+            if history:
+                st.caption("Siste registrerte status")
+                for row in history:
+                    render_progress(st, row)
 
 
 def tracked_job(label):

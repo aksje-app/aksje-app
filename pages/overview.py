@@ -161,15 +161,53 @@ def _sparkline_svg(values: Iterable[Any], labels: Iterable[str] | None = None) -
 
 
 def _next_report_time(now: datetime | None = None) -> str:
-    local = now or datetime.now(ZoneInfo("Europe/Oslo"))
-    for hour in (8, 22):
-        if (local.hour, local.minute) < (hour, 0):
-            return f"{hour:02d}:00"
-    return "08:00 i morgen"
+    from market_intelligence import REQUIRED_REPORT_SPECS
+
+    oslo = ZoneInfo("Europe/Oslo")
+    local = now.astimezone(oslo) if now is not None else datetime.now(oslo)
+    times = sorted(tuple(map(int, spec["schedule"].split(":"))) for spec in REQUIRED_REPORT_SPECS)
+    next_time = next((time for time in times if time > (local.hour, local.minute)), None)
+    hour, minute = next_time or times[0]
+    return f"{hour:02d}:{minute:02d}" + (" i morgen" if next_time is None else "")
 
 
-def build_overview_page(archive: Iterable[Mapping[str, Any]] | None, *, pending_approvals: int = 0, scheduler_ok: bool | None = None, portfolio_state: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    attention = build_attention_items(archive, pending_approvals=pending_approvals, scheduler_ok=scheduler_ok, max_items=7)
+def recent_scheduler_health(now: datetime | None = None) -> bool | None:
+    """Use the latest confirmed unattended result and distinguish a missing result."""
+    from scheduled_runner import load_unattended_state
+
+    try:
+        state = load_unattended_state()
+        status = str(state.get("state") or "").upper()
+        raw = state.get("completed_at")
+        if not raw:
+            return None
+        completed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        current = now or datetime.now(ZoneInfo("UTC"))
+        if not 0 <= (current - completed).total_seconds() <= 90 * 60:
+            return None
+    except Exception:
+        return None
+    if status in {"FAILED", "BLOCKED_DEPLOY_MISMATCH", "DEFERRED_DATABASE", "DEGRADED_STORAGE", "MEMORY_DEFERRED"}:
+        return False
+    scheduler = state.get("scheduler")
+    if not isinstance(scheduler, Mapping):
+        return None
+    if scheduler.get("state") in {"ERROR", "DEGRADED"}:
+        return False
+    if status in {"COMPLETED", "COMPLETED_WITH_WARNINGS"} and scheduler.get("state") == "IDLE":
+        health = state.get("scheduler_health")
+        if not isinstance(health, Mapping):
+            return None
+        if health.get("state") in {"MISTET_PLANLAGT_KJØRING", "OPPSTART_ETTER_PLANLAGT_TID"}:
+            return False
+        if health.get("state") == "OK":
+            return True
+    return None
+
+
+def build_overview_page(archive: Iterable[Mapping[str, Any]] | None, *, pending_approvals: int | None = 0, scheduler_ok: bool | None = None, portfolio_state: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    rows = list(archive) if archive is not None else None
+    attention = build_attention_items(rows, pending_approvals=pending_approvals, scheduler_ok=scheduler_ok, max_items=7)
     priority = {"danger": 0, "critical": 0, "warning": 1, "info": 2, "success": 3, "ok": 3}
     normalized = []
     for item in attention:
@@ -180,16 +218,22 @@ def build_overview_page(archive: Iterable[Mapping[str, Any]] | None, *, pending_
     normalized.sort(key=lambda row: priority.get(str(row.get("tone")), 2))
     # An empty archive during a healthy scheduler bootstrap is an EMPTY state,
     # not an operational alarm. The report workspace still offers creation.
-    if not list(archive or []) and scheduler_ok is True and pending_approvals == 0:
+    if rows == [] and scheduler_ok is True and pending_approvals == 0:
         normalized = []
-    healthy = scheduler_ok is not False and pending_approvals == 0 and not any(row.get("tone") in {"danger", "warning"} for row in normalized)
+    healthy = scheduler_ok is True and pending_approvals == 0 and not any(row.get("tone") in {"danger", "warning"} for row in normalized)
+    scheduler_label = {True: "OK", False: "Krever oppmerksomhet", None: "Ubekreftet"}[scheduler_ok]
+    scheduler_tone = {True: "success", False: "danger", None: "warning"}[scheduler_ok]
     return {
         "page": "overview",
         "title": "Hva trenger oppmerksomhet nå?",
         "hero": {"title": "Systemet er klart" if healthy else "Noe trenger oppmerksomhet", "body": "Beslutninger og neste hendelse samlet på ett sted.", "tone": "success" if healthy else "warning"},
-        "metrics": [{"label": "Ventende godkjenninger", "value": str(pending_approvals), "tone": "warning" if pending_approvals else "neutral"}, {"label": "Scheduler", "value": "OK" if scheduler_ok is not False else "Stoppet", "tone": "success" if scheduler_ok is not False else "danger"}],
+        "metrics": [
+            {"label": "Ventende godkjenninger", "value": "Ukjent" if pending_approvals is None else str(pending_approvals),
+             "tone": "warning" if pending_approvals != 0 else "neutral"},
+            {"label": "Planlegger", "value": scheduler_label, "tone": scheduler_tone},
+        ],
         "attention_items": normalized,
-        "recent_changes": list(archive or [])[:5],
+        "recent_changes": (rows or [])[:5],
         "next_event": {"label": "Neste planlagte rapport", "value": _next_report_time()},
         "portfolio": _portfolio_summary(portfolio_state),
         "actions": [

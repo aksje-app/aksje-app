@@ -34,7 +34,7 @@ def test_menu_destination_is_independent_of_home_market_provider(app_server,rout
         assert not page.locator('.st-key-aa_mobile_nav_native').is_visible()
         browser.close()
 
-@pytest.mark.parametrize('width',[390,1440])
+@pytest.mark.parametrize('width',[320,390,1440])
 def test_main_menus_open_their_content_with_one_click(app_server,width):
     from playwright.sync_api import expect, sync_playwright
     routes = [
@@ -66,17 +66,26 @@ def test_main_menus_open_their_content_with_one_click(app_server,width):
         nav = page.locator(f".st-key-aa_{surface}_nav_native")
         expect(nav.locator("button")).to_have_count(5, timeout=20000)
         expect(nav).to_be_visible(timeout=20000)
-        if surface == "mobile":
-            for button in nav.get_by_role("button").all():
-                box = button.bounding_box()
-                assert box and 0 <= box["x"] and box["x"] + box["width"] <= width
+        def assert_mobile_targets():
+            if surface == "mobile":
+                sizes = [button.bounding_box() for button in nav.get_by_role("button").all()]
+                assert len(sizes) == 5
+                assert all(box and 0 <= box["x"] and box["x"] + box["width"] <= width
+                           and box["width"] >= 44 and box["height"] >= 44 for box in sizes), sizes
+                assert max(box["width"] for box in sizes) - min(box["width"] for box in sizes) <= 1
+
+        assert_mobile_targets()
         for placement, slug, heading in routes:
             started = time.monotonic()
             prefix = surface if placement == "main" else "area"
+            if slug == "findings":
+                page.locator(".st-key-aa_area_nav summary").filter(has_text="Signaler").click()
             click_and_wait(page.locator(f".st-key-aa_{prefix}_nav_{slug}").get_by_role("button"))
             page.get_by_role('heading').filter(has_text=heading).first.wait_for(timeout=20000)
             page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=20000)
             assert not page.locator('[data-testid="stException"]').count(),slug
+            assert not page.get_by_text("Velg hovedområde", exact=True).count(), slug
+            assert_mobile_targets()
             if slug=='quality':assert 'Kvalitet og prising' in page.locator('.st-key-market_room_view_v1863cb').inner_text()
             print(f'MENU_CLICK width={width} destination={slug} seconds={time.monotonic()-started:.3f}')
         browser.close()

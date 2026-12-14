@@ -28,7 +28,7 @@ def _safe_get_session(key: str, default: Any = None) -> Any:
         return default
 
 
-def _alert_summary() -> Dict[str, int]:
+def _alert_summary() -> Dict[str, int] | None:
     try:
         alerts = collect_common_alerts(limit=100)
         summary = summarize_alerts(alerts) if alerts else {"counts": {"red": 0, "yellow": 0, "green": 0}, "total": 0}
@@ -40,7 +40,7 @@ def _alert_summary() -> Dict[str, int]:
             "green": int(counts.get("green", 0)),
         }
     except Exception:
-        return {"total": 0, "red": 0, "yellow": 0, "green": 0}
+        return None
 
 
 def _regime_label() -> str:
@@ -81,7 +81,9 @@ def _learning_label() -> str:
             status = str(daily.get("status") or "AKTIV").upper()
             core = f"{status} · {active} aktive"
             if updated:
-                core += f" · {updated} oppdatert"
+                core += f" · {updated} nye målinger"
+            if "missing" in daily and daily["missing"]:
+                core += f" · {int(daily['missing'])} med datamangler"
             if stamp:
                 core += f" · {stamp}"
             return core
@@ -128,23 +130,30 @@ def render_sticky_topbar() -> None:
 
     # status color
     status_dot = "🟢"
-    status_text = "AI OK"
-    if alerts["red"] > 0:
+    status_text = "Ingen driftsvarsler"
+    if alerts is None:
+        status_dot = "🟡"
+        status_text = "Varselstatus ukjent"
+    elif alerts["red"] > 0:
         status_dot = "🔴"
         status_text = "Kritiske varsler"
     elif alerts["yellow"] > 0:
         status_dot = "🟡"
         status_text = "Varsler"
+    alert_detail = (
+        f"🚨 {alerts['total']} varsler · 🔴 {alerts['red']} · 🟡 {alerts['yellow']} · 🟢 {alerts['green']}"
+        if alerts is not None else "Varselkilden svarte ikke"
+    )
 
     st.markdown(
         f"""
         <div class="ptw-sticky-topbar">
           <div class="ptw-topbar-left">
             <span class="ptw-pill ptw-pill-ai">{status_dot} {status_text}</span>
-            <span class="ptw-pill">🚨 {alerts['total']} varsler · 🔴 {alerts['red']} · 🟡 {alerts['yellow']} · 🟢 {alerts['green']}</span>
-            <span class="ptw-pill">🌍 {regime}</span>
-            <span class="ptw-pill">🌐 {macro}</span>
-            <span class="ptw-pill">🧠 Learning: {learning}</span>
+            <span class="ptw-pill">{alert_detail}</span>
+            <span class="ptw-pill">🌍 {html.escape(regime)}</span>
+            <span class="ptw-pill">🌐 {html.escape(macro)}</span>
+            <span class="ptw-pill">🧠 Learning: {html.escape(learning)}</span>
             {_market_status_chips_html()}
           </div>
           <div class="ptw-topbar-right ptw-v18570-status-zone" aria-live="polite">
