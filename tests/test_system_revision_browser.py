@@ -103,8 +103,9 @@ def test_autonomy_workspace_rendering(app_server,width,slug,label):
         browser=pw.chromium.launch(executable_path=os.environ.get('BROWSER_EXECUTABLE') or None)
         page=browser.new_page(viewport={'width':width,'height':900})
         page.goto(app_server+'/?aa_nav=autonomy&aa_tab='+slug)
-        page.get_by_role('heading',name='🧠 Autonomi',exact=True).wait_for(timeout=30000)
-        if slug=='overview':page.get_by_text('Ekspertmodus',exact=True).click()
+        if slug == "overview":
+            page.get_by_role('heading', name='🧠 Autonomi', exact=True).wait_for(timeout=30000)
+            page.get_by_text('Ekspertmodus', exact=True).click()
         page.get_by_text('Aktiv arbeidsflate: '+label+'.',exact=False).first.wait_for(timeout=20000)
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=30000)
         assert not page.locator('[data-testid="stException"]').count()

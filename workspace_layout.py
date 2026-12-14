@@ -1459,10 +1459,11 @@ def _render_forecast_workspace_tab() -> None:
 
 
 
-def _run_control_panel(label: str, renderer: Callable[[], None]) -> None:
+def _run_control_panel(label: str, renderer: Callable[[], None], *, show_title: bool = True) -> None:
     """Render exactly one control-center panel and keep failures local."""
+    title = f"<div class='ptw-control-panel-title'>{html.escape(label)}</div>" if show_title else ""
     st.markdown(
-        f"<div class='ptw-control-panel-shell'><div class='ptw-control-panel-title'>{label}</div>",
+        f"<div class='ptw-control-panel-shell'>{title}",
         unsafe_allow_html=True,
     )
     try:
@@ -1647,9 +1648,6 @@ def _render_ai_control_center_v1863aj(extra_panels: Optional[Sequence[Tuple[str,
         panel_map = dict(panels)
         from control_center_route_state import normalize_selected_panel_aliases
         normalize_selected_panel_aliases(st.session_state,panel_map)
-        if str(st.session_state.get('active_nav_target_v18674c') or '')=='ai':
-            st.subheader('AI-verktøy')
-
         def _matching_panel_labels(*needles: str) -> list[str]:
             out: list[str] = []
             wanted = [str(n or "").lower() for n in needles if str(n or "").strip()]
@@ -1785,6 +1783,47 @@ def _render_ai_control_center_v1863aj(extra_panels: Optional[Sequence[Tuple[str,
                 st.session_state["ai_control_center_group_radio_v1863aj"] = group_option
             if pending_group and pending_panel:
                 st.session_state[f"ai_control_center_panel_radio_v1863aj_{pending_group}"] = pending_panel
+
+        from ui_library.shell import use_v2_shell
+
+        if use_v2_shell():
+            active = st.session_state.get("ai_control_center_active_panel_v1863aj") or ""
+            group = st.session_state.get("ai_control_center_group_v1863aj") or ""
+            nav = st.session_state.get("active_nav_target_v18674c") or ""
+            if nav == "ai" or active not in panel_map:
+                st.subheader("Analyseverktøy")
+                tools = [label for label in panel_map if label not in {
+                    "🧠 Autonomi – Kontrollsenter", "🔍 Marked – Market Scanner",
+                    "⭐ Analyse – Top Picks", "📡 Marked – Alpha Radar", "🌍 Super Portfolio",
+                    "💼 Handel – Paper Trading", "⚙️ Innstillinger – System/admin",
+                    "🔔 Varsling – Alert Center", "💱 Valutavarsler",
+                }]
+                # Older links that name a group but no panel still open a choice
+                # from that group. The primary menus link directly to their pages.
+                choices = group_map.get(group, []) if nav != "ai" and group else tools
+                choices = list(dict.fromkeys(label for label in choices if label in panel_map))
+                active = st.selectbox(
+                    "Velg verktøy", choices,
+                    index=choices.index(active) if active in choices else None,
+                    key="aa_analysis_tool_picker",
+                )
+                if not active:
+                    return None
+            if active not in group_map.get(group, ()):
+                group = next((name for name, labels in group_map.items() if active in labels), "")
+            st.session_state["ai_control_center_group_v1863aj"] = group
+            st.session_state["ai_control_center_active_panel_v1863aj"] = active
+            st.session_state["ai_control_center_active_real_panel_v18598"] = active
+            target = canonical_nav_for_panel_v19220_rc7(group, active)
+            st.session_state["active_nav_target_v18674c"] = target
+            set_global_navigation_state(st, nav=target, group=group, panel=active)
+            from services.analysis_pipeline_service import STAGE_PANEL_LABELS
+
+            stage = _stage_for_active_panel_v1864h(active, STAGE_PANEL_LABELS)
+            if stage:
+                st.session_state["analysis_pipeline_active_stage_v1863bz"] = stage
+            _run_control_panel(active, panel_map[active], show_title=False)
+            return active
 
         group_radio_key = "ai_control_center_group_radio_v1863aj"
         current_group = st.session_state.get("ai_control_center_group_v1863aj", "")

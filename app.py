@@ -9780,14 +9780,17 @@ if use_v2_shell() and str(st.session_state.get("active_nav_target_v18674c") or "
         from market_intelligence import _load_report_archive
         _ab_archive = _load_report_archive()
     except Exception:
-        _ab_archive = []
+        _ab_archive = None
     try:
         from autonomi_core.configuration.registry import status as _ab_registry_status
-        _ab_pending = int((_ab_registry_status() or {}).get("pending_approvals") or 0)
+        _count = (_ab_registry_status() or {}).get("pending_approvals")
+        _ab_pending = int(_count) if _count is not None else None
     except Exception:
-        _ab_pending = 0
-    from pages.overview import render_ab_overview
-    _ab_overview_model = build_overview_page(_ab_archive, pending_approvals=_ab_pending, scheduler_ok=True)
+        _ab_pending = None
+    from pages.overview import recent_scheduler_health, render_ab_overview
+    _ab_overview_model = build_overview_page(
+        _ab_archive, pending_approvals=_ab_pending, scheduler_ok=recent_scheduler_health(),
+    )
     render_ab_overview(st, _ab_overview_model, navigate=_apply_nav_target_v18658)
     st.stop()
 

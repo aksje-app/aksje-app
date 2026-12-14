@@ -161,13 +161,15 @@ def _int(value: Any, default: int = 0) -> int:
 def build_attention_items(
     archive: Iterable[Mapping[str, Any]] | None,
     *,
-    pending_approvals: int = 0,
+    pending_approvals: int | None = 0,
     scheduler_ok: bool | None = None,
     max_items: int = 7,
 ) -> list[dict[str, Any]]:
     rows = [dict(x) for x in (archive or []) if isinstance(x, Mapping)]
     items: list[AttentionItem] = []
-    if not rows:
+    if archive is None:
+        items.append(AttentionItem("warning", "Rapportarkivet er utilgjengelig", "Siste rapport kunne ikke leses.", "reports", "REPORT_ARCHIVE_UNKNOWN"))
+    elif not rows:
         items.append(AttentionItem("critical", "Ingen rapport tilgjengelig", "Kjør en rapport for å etablere dagens beslutningsgrunnlag.", "reports", "REPORT_MISSING"))
     else:
         latest = rows[0]
@@ -193,6 +195,10 @@ def build_attention_items(
         items.append(AttentionItem("warning", f"{_int(pending_approvals)} ventende godkjenninger", "Forslag venter på et eksplisitt valg.", "approvals", "PENDING_APPROVALS"))
     if scheduler_ok is False:
         items.append(AttentionItem("critical", "Planlegger krever oppmerksomhet", "Automatiske kjøringer rapporterer ikke normal status.", "jobs", "SCHEDULER_ERROR"))
+    if scheduler_ok is None:
+        items.append(AttentionItem("warning", "Planleggerstatus er ubekreftet", "Ingen fersk, bekreftet sluttstatus for automatisk kjøring.", "jobs", "SCHEDULER_UNKNOWN"))
+    if pending_approvals is None:
+        items.append(AttentionItem("warning", "Godkjenningsstatus er ukjent", "Ventende godkjenninger kunne ikke leses.", "approvals", "APPROVALS_UNKNOWN"))
     if not items:
         items.append(AttentionItem("ok", "Ingen kritiske oppgaver", "Siste rapport, planlegger og godkjenningsflyt har ingen kjente avvik.", "dashboard", "ALL_CLEAR"))
     priority = {"critical": 0, "warning": 1, "info": 2, "ok": 3}

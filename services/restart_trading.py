@@ -7,7 +7,9 @@ rules remain in their ordinary engines. Only the journal supplies balances.
 from contextvars import ContextVar
 from copy import deepcopy
 from datetime import timedelta
+import logging
 import os
+from time import monotonic
 from services import portfolio_accounting as ledger
 from services import simulation_restart as restart
 from services.economic_ledger import number, stamp, fx_rate
@@ -265,9 +267,19 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
                    'research_input_sha256': digest(request)}
     request_hash = digest(request)
     answer = {}
+
+    def log_slow_phase(phase, started):
+        elapsed = monotonic() - started
+        if elapsed >= 5:
+            logging.getLogger(__name__).warning(
+                "Restart strategy timing: family=%s phase=%s seconds=%.2f", family, phase, elapsed,
+            )
+
     def mutation(bundle):
         if not bundle: raise ValueError('Explicit prepared restart period required')
+        started = monotonic()
         restart.verify_bundle(bundle)
+        log_slow_phase("verify_before_execution", started)
         if bundle['period_id'] != period_id: raise ValueError('Period identity mismatch')
         doc = bundle['accounts'][family]
         if doc['status'] != 'ACTIVE': raise ValueError('Draft accounts cannot trade')
@@ -282,11 +294,13 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
         memory=Memory(bundle,key)
         session=Session(period_id=period_id,family=family,run_id=run_id,at=at,evidence=evidence,
                         settings=settings,memory=memory)
+        started = monotonic()
         session.mark()
         token=_CURRENT.set(session)
         try: result=operation(session)
         finally: _CURRENT.reset(token)
         session.nav()
+        log_slow_phase("execute_strategy", started)
         result=deepcopy(result)
         payload=dict(run_id=run_id,request_sha256=request_hash,request=deepcopy(request),at=at,period_id=period_id,family=family,
                      state=deepcopy(session.state),decisions=session.decisions,
@@ -294,8 +308,10 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
         def journal(current_doc):
             ledger.verify(current_doc);updated=ledger._copy_document(current_doc,session.storage)
             ledger._append(updated,'STRATEGY_RUN',payload);ledger.verify(updated);return updated
+        started = monotonic()
         session.storage.mutate_json(ledger.key(family),journal)
         restart.verify_bundle(memory.bundle)
+        log_slow_phase("verify_and_append_receipt", started)
         answer.update(result)
         return memory.bundle
     backend=storage or get_storage_service()
@@ -329,7 +345,9 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
     if production and not _PREVIEW.get():
         from services.production_restart import require_backend
         require_backend(backend)
+    started = monotonic()
     backend.mutate_json(key,authorized)
+    log_slow_phase("transaction", started)
     return answer
 
 
