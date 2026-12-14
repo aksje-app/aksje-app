@@ -218,7 +218,8 @@ def test_global_navigation_removes_legacy_sensitive_query_keys() -> None:
 
 
 def test_sidebar_uses_one_implementation() -> None:
-    from ui_sidebar_stable import render_stable_sidebar_v18641
+    import ui_sidebar_stable
+    from tools import ui_sidebar_stable as legacy_sidebar
 
-    assert callable(render_stable_sidebar_v18641)
-    assert not (ROOT / "tools" / "ui_sidebar_stable.py").exists()
+    assert legacy_sidebar.render_stable_sidebar_v18641 is ui_sidebar_stable.render_stable_sidebar_v18641
+    assert legacy_sidebar.inject_rc16_final_sidebar_lock is ui_sidebar_stable.inject_rc16_final_sidebar_lock

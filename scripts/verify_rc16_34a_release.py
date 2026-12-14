@@ -28,7 +28,6 @@ quality = (ROOT / "quality_valuation_ui.py").read_text(encoding="utf-8")
 overview = (ROOT / "pages" / "overview.py").read_text(encoding="utf-8")
 portfolio = (ROOT / "pages" / "super_portfolio.py").read_text(encoding="utf-8")
 report = (ROOT / "public_report_ui.py").read_text(encoding="utf-8")
-shell = (ROOT / "ui_library" / "shell.py").read_text(encoding="utf-8")
 
 version_lines = {line.strip() for line in version.splitlines()}
 assert (

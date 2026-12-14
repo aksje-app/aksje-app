@@ -66,7 +66,7 @@ def test_paper_zip_download_read_only_and_return(app_server,width):
         if width<768:
             page.locator('.st-key-aa_mobile_nav_overview button').click()
         else:
-            page.get_by_role('button',name='🏠 Oversikt',exact=True).click()
+            page.locator('.st-key-sidebar_nav_v19022_dashboard button').click()
         page.get_by_role('heading').filter(has_text='God').first.wait_for()
         assert 'aa_nav=dashboard' in page.url
         menu_seconds=time.monotonic()-menu_started

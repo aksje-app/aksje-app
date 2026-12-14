@@ -20,7 +20,6 @@ version = (ROOT / "app_version.py").read_text(encoding="utf-8")
 app = (ROOT / "app.py").read_text(encoding="utf-8")
 overview = (ROOT / "pages" / "overview.py").read_text(encoding="utf-8")
 portfolio = (ROOT / "pages" / "super_portfolio.py").read_text(encoding="utf-8")
-shell = (ROOT / "ui_library" / "shell.py").read_text(encoding="utf-8")
 layout = (ROOT / "workspace_layout.py").read_text(encoding="utf-8")
 navigation = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
 
