@@ -2,22 +2,26 @@
 from datetime import datetime, timezone
 
 from learning_parameter_registry import PARAMETERS, UPSTREAM
-from learning_weekly_runtime import ROOT, STATE, production_profile, request_manual, scheduled_slot, shadow_mode
+from learning_weekly_runtime import CATCHUP, ROOT, STATE, production_profile, request_manual, scheduled_slot, shadow_mode
+from local_time import display_time, display_timezone_name
 
 
 def render_learning_control_center(namespace='learning', *, service=None):
     import streamlit as st
     from autonomy_parameter_governance import KEY, META, decide_learning_evidence, render_decisions
+    from learning_source_intake import QUEUE_STATUS, active_campaign
+    from learning_source_replay import JOURNAL_STATUS, SUMMARY
     from mobile_file_delivery import render_mobile_file_delivery
     from public_report_store import load_public_pdf
     from report_delivery import public_report_url
     from services.storage_service import get_storage_service
+    from settings_store import load_settings
 
     service = service or get_storage_service()
     st.subheader('Learning 2.0')
     shadow = shadow_mode()
     if shadow:
-        st.caption('Shadow Mode · observasjon og evaluering · parameteraktivering sperret')
+        st.caption('Skyggemodus · parametere kan ikke aktiveres her')
     state = service.read_json(STATE, {}) or {}
     job, latest = state.get('job') or {}, state.get('latest') or {}
     results = latest.get('rows') or {}
@@ -30,17 +34,59 @@ def render_learning_control_center(namespace='learning', *, service=None):
     decisions = (profiles.get(META) or {}).get('proposals', [])
     settings = service.read_json('controlled_learning/state.json', {}) or {}
     now = datetime.now(timezone.utc)
-    _, due, next_due = scheduled_slot(now)
-    upcoming = due if due == now else next_due
-    st.caption(f'Sist fullført {latest.get("completed_at") or "venter"} · Neste planlagte {upcoming.isoformat(timespec="minutes")}')
-    st.caption(f'Arbeidsstatus {job.get("status", "IKKE TESTET")} · Worker {state.get("worker_exit", "venter")}')
-    st.write(f'{latest.get("completed_comparisons", 0)} fullførte sammenligninger · '
-             f'{latest.get("proposals", 0)} vurderingsklare forslag · '
-             f'{latest.get("qualified_sessions", 0)}/{latest.get("input_sessions", 0)} kvalifiserte parvise økter')
-    if job.get('status') == 'RUNNING':
-        st.progress(min(1.0, len(job['rows']) / len(PARAMETERS)), text='Ukentlig eller manuell parameterkjøring')
+    zone = display_timezone_name(load_settings(), streamlit_module=st)
+
+    def date_label(value):
+        if not isinstance(value, (datetime, str)) or (isinstance(value, str) and not value.strip()):
+            return "Ukjent"
+        try:
+            return display_time(value, zone, include_seconds=False)
+        except (TypeError, ValueError, OverflowError):
+            return "Ukjent"
+
+    campaign = active_campaign(service)
+    last_weekly = state.get('last_weekly') or {}
+    week, due, next_due = scheduled_slot(now)
+    automatic_enabled = bool(settings.get('enabled', True) and settings.get('automatic_evaluation', True))
+    job_status = job.get('status')
+    worker_status = state.get('worker_exit')
+
     if settings.get('emergency_stop'):
         st.warning('Læring er pauset av nødstopp.')
+    elif job_status == 'RUNNING':
+        st.progress(min(1.0, len(job.get('rows') or {}) / len(PARAMETERS)), text='Parametere gjennomgås')
+    elif job_status == 'STALE_PROFILE':
+        st.warning('Evalueringen ble avbrutt fordi produksjonsprofilen ble endret.')
+    elif job_status == 'EXPIRED':
+        st.warning('Evalueringens tidsvindu utløp før den ble ferdig.')
+
+    if latest.get('completed_at'):
+        qualified = latest.get('qualified_sessions')
+        total = latest.get('input_sessions')
+        if total == 0:
+            st.info('Siste evaluering fullført · ingen parvise økter å vurdere')
+        elif qualified == 0 and total:
+            st.info(f'Siste evaluering fullført · ingen av {total} parvise økter kvalifiserte')
+        else:
+            st.write('Siste evaluering fullført')
+            if qualified is not None and total is not None:
+                st.caption(f'{qualified} av {total} parvise økter kvalifiserte')
+        st.caption(f'Sist fullført {date_label(latest["completed_at"])}')
+        comparisons, proposals = latest.get('completed_comparisons'), latest.get('proposals')
+        if comparisons is not None and proposals is not None:
+            st.write(f'{comparisons} fullførte sammenligninger · {proposals} vurderingsklare forslag')
+    else:
+        st.info('Ingen fullført evaluering er registrert ennå.')
+
+    if not campaign:
+        st.caption('Kildeinntaket har ingen aktiv kildekampanje for historisk sammenligning og skyggetest.')
+    if automatic_enabled and not settings.get('emergency_stop'):
+        if last_weekly.get('id') != week and now <= due + CATCHUP:
+            st.caption(f'Ukens automatiske evalueringsvindu åpnet {date_label(due)}')
+        else:
+            st.caption(f'Neste ukentlige evaluering {date_label(next_due)}')
+    elif not settings.get('emergency_stop'):
+        st.caption('Ukentlig evaluering er slått av.')
     user = st.session_state.get('auth_user') or {}
     actor = str(user.get('username') or user.get('email') or user.get('id') or '')
     if actor:
@@ -58,51 +104,82 @@ def render_learning_control_center(namespace='learning', *, service=None):
                     st.rerun()
     manual = state.get('manual') or {}
     if manual:
-        st.caption(f'Manuell kjøring bestilt {manual["requested_at"]}.')
+        st.caption(f'Manuell evaluering bestilt {date_label(manual.get("requested_at"))}.')
     if st.button('Bestill manuell evaluering', key=f'{namespace}_manual',
                  disabled=not actor or bool(manual) or bool(settings.get('emergency_stop'))):
         request_manual(service, actor)
         st.rerun()
 
+    report_week = last_weekly.get('id')
+    if report_week:
+        report = service.read_json(ROOT + 'delivery/' + report_week + '.json', {}) or {}
+        token = report.get('public_report_token')
+        document = load_public_pdf(token) if token else None
+        if document:
+            render_mobile_file_delivery(st, url=public_report_url(report) or f'/?public_report_token={token}',
+                                        filename=report['public_pdf_name'], label='Åpne ukentlig Learning 2.0-rapport',
+                                        mime='application/pdf', data=bytes(document['data']), key=f'{namespace}_report',
+                                        show_return=False, collapse_share_link=True)
+            if report.get('state') == 'SENT':
+                st.caption('Ukentlig rapportvarsel sendt via Pushover.')
+        else:
+            st.caption('PDF for siste ukentlige evaluering er utilgjengelig.')
+
     def decision_for(row):
         ev = row.get('evidence_key')
         return next((item for item in reversed(decisions) if ev and (item.get('evidence') or {}).get('key') == ev), {})
 
-    for name, spec in PARAMETERS.items():
+    def parameter_label(name):
         row = results.get(name, {})
-        status = row.get('status', 'IKKE TESTET')
+        status = decision_for(row).get('status')
+        display = {
+            'APPLIED': 'IMPLEMENTERT', 'REJECTED': 'AVVIST AV OPERATØR',
+            'DEFERRED': 'UTSATT', 'ROLLED_BACK': 'TILBAKERULLERT',
+        }.get(status, row.get('status', 'IKKE TESTET'))
+        return f'{PARAMETERS[name].label} · {display}'
+
+    ready = [
+        name for name, row in results.items()
+        if name in PARAMETERS and row.get('status') == 'KLAR FOR BRUKERVURDERING'
+        and decision_for(row).get('status') in {None, 'DEFERRED'}
+    ]
+    with st.expander('Parameterdetaljer', expanded=bool(ready)):
+        names = list(PARAMETERS)
+        name = st.selectbox(
+            'Parameter', names, index=names.index(ready[0]) if ready else 0,
+            format_func=parameter_label, key=f'{namespace}_parameter',
+        )
+        spec = PARAMETERS[name]
+        row = results.get(name, {})
         resolved = decision_for(row)
-        status = {'APPLIED': 'IMPLEMENTERT', 'REJECTED': 'AVVIST AV OPERATØR',
-                  'DEFERRED': 'UTSATT', 'ROLLED_BACK': 'TILBAKERULLERT'}.get(resolved.get('status'), status)
-        with st.expander(f'{spec.label} · {status}'):
-            st.write(f'Produksjonsverdi {config.get(name, "mangler")} · Testområde {spec.candidates(config.get(name)) or "ingen tillatt variant"}')
-            st.caption(spec.required)
-            if row:
-                st.write(row['reason'])
-                st.caption(f'Sist vurdert {row.get("tested_at", "venter")} · Neste relevante test ved oppdatert kvalifisert grunnlag')
-                if row.get('quality_issues'):
-                    st.json(row['quality_issues'], expanded=False)
-                if row.get('periods'):
-                    st.markdown('**Champion / Challenger**')
-                    for period, comparison in {**row['periods'], **({'Skygge': row['shadow']} if row.get('shadow') else {})}.items():
-                        champion, challenger = comparison['champion'], comparison['challenger']
-                        st.write(f'{period} · {comparison["start"]} til {comparison["end"]} · {comparison["sessions"]} økter')
-                        st.write(f'Nettoavkastning {champion["return_pct"]:.2f}% / {challenger["return_pct"]:.2f}% · '
-                                 f'Verdifall {champion["max_drawdown_pct"]:.2f}% / {challenger["max_drawdown_pct"]:.2f}%')
-                    st.json(row, expanded=False)
-            if (row.get('status') == 'KLAR FOR BRUKERVURDERING' and actor
-                    and resolved.get('status') in {None, 'DEFERRED'} and not settings.get('emergency_stop')):
-                confirmed = st.checkbox(f'Bekreft {row["before"]} → {row["after"]}', key=f'{namespace}_{name}_confirm')
-                actions = [('Godkjenn', 'APPROVE'), ('Avvis', 'REJECT'), ('Utsett', 'DEFER')]
-                for label, action in actions:
-                    if action == 'APPROVE' and shadow:
-                        continue
-                    if st.button(label, key=f'{namespace}_{name}_{action}', disabled=action == 'APPROVE' and not confirmed):
-                        try:
-                            decide_learning_evidence(name, row['evidence_key'], action, actor=actor, confirmed=confirmed)
-                            st.rerun()
-                        except (ValueError, PermissionError, RuntimeError) as exc:
-                            st.error(str(exc))
+        st.write(f'Produksjonsverdi {config.get(name, "mangler")} · Testområde {spec.candidates(config.get(name)) or "ingen tillatt variant"}')
+        st.caption(spec.required)
+        if row:
+            st.write(row['reason'])
+            st.caption(f'Sist vurdert {date_label(row.get("tested_at"))}')
+            if row.get('quality_issues'):
+                st.json(row['quality_issues'], expanded=False)
+            if row.get('periods'):
+                st.markdown('**Champion / Challenger**')
+                for period, comparison in {**row['periods'], **({'Skygge': row['shadow']} if row.get('shadow') else {})}.items():
+                    champion, challenger = comparison['champion'], comparison['challenger']
+                    st.write(f'{period} · {comparison["start"]} til {comparison["end"]} · {comparison["sessions"]} økter')
+                    st.write(f'Nettoavkastning {champion["return_pct"]:.2f}% / {challenger["return_pct"]:.2f}% · '
+                             f'Verdifall {champion["max_drawdown_pct"]:.2f}% / {challenger["max_drawdown_pct"]:.2f}%')
+                st.json(row, expanded=False)
+        if (row.get('status') == 'KLAR FOR BRUKERVURDERING' and actor
+                and resolved.get('status') in {None, 'DEFERRED'} and not settings.get('emergency_stop')):
+            confirmed = st.checkbox(f'Bekreft {row["before"]} → {row["after"]}', key=f'{namespace}_{name}_confirm')
+            actions = [('Godkjenn', 'APPROVE'), ('Avvis', 'REJECT'), ('Utsett', 'DEFER')]
+            for label, action in actions:
+                if action == 'APPROVE' and shadow:
+                    continue
+                if st.button(label, key=f'{namespace}_{name}_{action}', disabled=action == 'APPROVE' and not confirmed):
+                    try:
+                        decide_learning_evidence(name, row['evidence_key'], action, actor=actor, confirmed=confirmed)
+                        st.rerun()
+                    except (ValueError, PermissionError, RuntimeError) as exc:
+                        st.error(str(exc))
     from learning_prospective import STATUS as PROSPECTIVE
     collection = service.read_json(PROSPECTIVE, {}) or {}
     if shadow or collection:
@@ -110,21 +187,19 @@ def render_learning_control_center(namespace='learning', *, service=None):
             st.write(f'{collection.get("observed", 0)} observerte dager · '
                      f'{collection.get("gaps", 0)} ufullstendige dager · {collection.get("bytes", 0)} byte')
             if collection.get('started_at'):
-                st.caption(f'Innsamling startet {collection["started_at"]} · Neste dato {collection["next_day"]}')
+                st.caption(f'Innsamling startet {date_label(collection["started_at"])} · Neste innsamlingsdato {collection["next_day"]}')
             for reason in (collection.get('last') or {}).get('issues', []):
                 st.write(reason.replace('_', ' ').capitalize())
             if collection.get('last_status'):
                 st.warning(collection['last_status']['status'].replace('_', ' ').capitalize())
             st.caption('Gjennomgått kildekvalifisering og låst validering rapporteres separat.')
-    from learning_source_intake import QUEUE_STATUS
-    from learning_source_replay import JOURNAL_STATUS, SUMMARY
     intake = service.read_json(SUMMARY, {}) or {}
     journal = service.read_json(JOURNAL_STATUS, {}) or {}
     queue = service.read_json(QUEUE_STATUS, {}) or {}
     if intake or journal or queue:
         with st.expander('Kildegrunnlag og løpende skyggetesting'):
             if journal.get('last_decision_at'):
-                st.caption(f'Siste journalførte beslutning {journal["last_decision_at"]}')
+                st.caption(f'Siste journalførte beslutning {date_label(journal["last_decision_at"])}')
             if intake.get('parameter'):
                 st.caption(f'{intake["parameter"]} · {intake["status"]}')
             for name, pending in intake.get('waiting', {}).items():
@@ -140,6 +215,7 @@ def render_learning_control_center(namespace='learning', *, service=None):
         for label, missing in UPSTREAM.values():
             st.write(f'{label} · {missing}.')
     with st.expander('Nytte, ressurs- og databasebruk'):
+        st.caption(f'Teknisk arbeidsstatus {job_status or "ukjent"} · Arbeider {worker_status or "ukjent"}')
         st.json({key: value for key, value in {'resources': latest.get('resources'), 'database': state.get('database'),
                                               'monthly': state.get('monthly'),
                                               'report_delivery': latest.get('report_delivery'),
@@ -149,13 +225,3 @@ def render_learning_control_center(namespace='learning', *, service=None):
         render_decisions(st, namespace=f'{namespace}_legacy')
         from autonomy_parameter_governance import render_history
         render_history(st)
-    week = (state.get('last_weekly') or {}).get('id')
-    if week:
-        report = service.read_json(ROOT + 'delivery/' + week + '.json', {}) or {}
-        token = report.get('public_report_token')
-        document = load_public_pdf(token) if token else None
-        if document:
-            render_mobile_file_delivery(st, url=public_report_url(report) or f'/?public_report_token={token}',
-                                        filename=report['public_pdf_name'], label='Åpne ukentlig Learning 2.0-rapport',
-                                        mime='application/pdf', data=bytes(document['data']), key=f'{namespace}_report')
-            st.caption(f'Pushover {report["state"]}')

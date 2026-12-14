@@ -1,6 +1,7 @@
 """One durable, mobile-first delivery surface for generated application files."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from html import escape
 import hashlib
 from urllib.parse import parse_qsl,urlencode,urlsplit,urlunsplit
@@ -19,6 +20,7 @@ def render_mobile_file_delivery(
     return_url: str = "/",
     instance_key: str = "",
     show_return: bool = True,
+    collapse_share_link: bool = False,
 ) -> None:
     """Render open, download, copy, share and return without losing the app.
 
@@ -53,8 +55,9 @@ def render_mobile_file_delivery(
             'style="display:block;text-align:center;padding:.65rem;border:1px solid #38bdf8;border-radius:.5rem;'
             'color:inherit;text-decoration:none;font-weight:700">Last ned fil</a>'
         )
+    columns = "1fr 1fr" if show_return else "1fr"
     st.markdown(
-        '<div data-testid="mobile-file-delivery" style="display:grid;grid-template-columns:1fr 1fr;gap:.55rem;margin:.35rem 0">'
+        f'<div data-testid="mobile-file-delivery" style="display:grid;grid-template-columns:{columns};gap:.55rem;margin:.35rem 0">'
         f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer" '
         'style="grid-column:1/-1;display:block;text-align:center;padding:.75rem;border-radius:.55rem;'
         'background:#0284c7;color:white;text-decoration:none;font-weight:800">'
@@ -67,8 +70,19 @@ def render_mobile_file_delivery(
     # app document instead of a sandboxed component.  Opening the durable file
     # exposes the phone/browser's ordinary Share action without replacing the
     # original app tab.
-    st.caption("Kopier varig lenke med kopiknappen, eller åpne filen og bruk telefonens delingsmeny.")
-    st.code(str(url or ""), language=None)
+    share = st.expander("Kopier rapportlenke") if collapse_share_link else nullcontext()
+    with share:
+        st.caption("Kopier varig lenke med kopiknappen, eller åpne filen og bruk telefonens delingsmeny.")
+        code_area = st.container(key=f"{key}_share_link") if collapse_share_link else nullcontext()
+        with code_area:
+            if collapse_share_link:
+                st.markdown(
+                    '<style>.stApp [class*="_share_link"] [data-testid="stCodeBlock"] pre,'
+                    '.stApp [class*="_share_link"] [data-testid="stCodeBlock"] code'
+                    '{background:#10243a!important;color:#e8f3ff!important}</style>',
+                    unsafe_allow_html=True,
+                )
+            st.code(str(url or ""), language=None)
 
     if data is not None:
         # The same report can legitimately be visible in both "Siste rapport"

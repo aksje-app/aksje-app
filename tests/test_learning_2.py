@@ -17,6 +17,50 @@ from test_simulation_restart import certificate, sources, dump_program, sealed, 
 NOW = datetime(2026, 12, 13, 8, tzinfo=timezone.utc)
 
 
+def test_learning_screen_explains_completed_evaluation_without_pairs(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    import autonomy_parameter_governance
+    import public_report_store
+    import services.storage_service
+    import settings_store
+    import ui.learning_control_center
+
+    service = StorageService(tmp_path, mode='local', database_url='')
+    week, _, _ = scheduled_slot(NOW)
+    service.write_json(STATE, {
+        'job': {'status': 'COMPLETED'},
+        'worker_exit': 'EXITED',
+        'latest': {'completed_at': NOW.isoformat(), 'input_sessions': 0, 'qualified_sessions': 0,
+                   'completed_comparisons': 0, 'proposals': 0},
+        'last_weekly': {'id': week},
+    })
+    token = 'A' * 43
+    service.write_json(f'{ROOT}delivery/{week}.json', {
+        'public_report_token': token, 'public_pdf_name': 'learning.pdf', 'state': 'SENT',
+    })
+    monkeypatch.setattr(services.storage_service, 'get_storage_service', lambda: service)
+    monkeypatch.setattr(settings_store, 'load_settings', lambda: {'display_timezone': 'Europe/Oslo'})
+    monkeypatch.setattr(ui.learning_control_center, 'production_profile', lambda _service: ({}, 'test'))
+    monkeypatch.setattr(autonomy_parameter_governance, 'render_decisions', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(autonomy_parameter_governance, 'render_history', lambda _st: None)
+    monkeypatch.setattr(public_report_store, 'load_public_pdf', lambda _token: {'data': b'%PDF-1.4'})
+
+    app = AppTest.from_string(
+        'from ui.learning_control_center import render_learning_control_center\n'
+        'render_learning_control_center()'
+    ).run()
+
+    assert not app.exception
+    assert 'Siste evaluering fullført · ingen parvise økter å vurdere' in [item.value for item in app.info]
+    captions = [item.value for item in app.caption]
+    assert 'Sist fullført 13.12.2026 09:00 (Europe/Oslo)' in captions
+    assert any('ingen aktiv kildekampanje' in caption for caption in captions)
+    assert len(app.selectbox[0].options) == len(PARAMETERS)
+    share = next(panel for panel in app.expander if panel.label == 'Kopier rapportlenke')
+    assert token in share.code[0].value
+    assert not any('Tilbake til programmet' in block.value for block in app.markdown)
+
+
 def rows(count=160):
     day = NOW - timedelta(days=230)
     result = []
