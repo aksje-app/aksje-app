@@ -20,7 +20,8 @@ SUPPORTED_DEEP_LINK_NAV = frozenset({
     "market", QUALITY_ROUTE, "ai", "autonomy", "autonomous", "autonomi",
     "fx_alerts", "currency_alerts", "valutavarsler", "settings",
     "innstillinger", "admin", "systemstatus", "system", "control_center",
-    "super_portfolio", "superfund",
+    "super_portfolio", "superfund", "findings", "database_maintenance",
+    "alpha_radar", "autonomous_portfolio", "job_schedule",
 })
 
 

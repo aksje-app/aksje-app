@@ -110,6 +110,7 @@ assert (
 )
 assert ('st.code(returning_report_url' in portfolio or 'st.code(report_link' in portfolio)
 assert 'with_report_return(report_url, "portfolio")' not in portfolio
-assert ('"super_portfolio":"autonomy"' in shell or '"super_portfolio":"market"' in shell)
+from ui_library.shell import canonical_shell_route
+assert canonical_shell_route("super_portfolio") == "market"
 
 print("rc16.34a Production Readiness Audit gate OK")

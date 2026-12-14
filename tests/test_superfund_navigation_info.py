@@ -33,7 +33,7 @@ def test_superfund_refresh_restores_actual_router_before_start_fallback():
 def test_native_click_lease_wins_over_stale_start_url_and_panel():
     from tests.test_mobile_native_navigation import Fake
     from ui_library.shell import render_shell
-    st=Fake('aa_mobile_nav_superfund')
+    st=Fake('aa_area_nav_superfund')
     st.session_state={'persistent_nav_bootstrap_done_v18661':True,'active_nav_target_v18674c':'dashboard',
                       'ai_control_center_active_panel_v1863aj':'Old panel'}
     st.query_params={'aa_nav':'dashboard','aa_panel':'Old panel','aa_tab':'reports','mobile_nav':'dashboard','panel':'Old panel'}
@@ -50,9 +50,13 @@ def test_native_click_lease_wins_over_stale_start_url_and_panel():
 
 
 def test_all_visible_shell_links_are_supported_on_new_session():
-    from ui_library.shell import DESKTOP_ROUTES,MOBILE_ROUTES,MORE_ROUTES,_LEGACY_TARGETS
-    for item in DESKTOP_ROUTES+MOBILE_ROUTES+MORE_ROUTES:
-        assert is_supported_deep_link_nav(_LEGACY_TARGETS[item.slug]),item.slug
+    from ui_library.shell import ADVANCED_ROUTES, AREA_ROUTES, MAIN_ROUTES
+
+    for item in MAIN_ROUTES + ADVANCED_ROUTES:
+        assert is_supported_deep_link_nav(item.target), item.slug
+    for routes in AREA_ROUTES.values():
+        for item in routes:
+            assert is_supported_deep_link_nav(item.target), item.slug
 
 
 def test_orders_get_actual_returns_price_and_bounded_history_without_fabrication():

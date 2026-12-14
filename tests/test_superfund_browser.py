@@ -96,7 +96,7 @@ def test_first_tap_and_fresh_browser_restore_superfund_and_selected_section(serv
         p=browser.new_page(viewport={'width':width,'height':900})
         p.goto(server+'?aa_nav=dashboard')
         p.get_by_role('heading',name='Start',exact=True).wait_for()
-        p.locator('.st-key-aa_mobile_nav_superfund button').click()
+        p.locator('.st-key-aa_area_nav_superfund button').click()
         p.get_by_role('heading',name='Superfondportefølje',exact=True).wait_for()
         assert 'aa_nav=superfund' in p.url
         # Changing the selected section updates the durable route.
@@ -117,7 +117,7 @@ def test_first_tap_and_fresh_browser_restore_superfund_and_selected_section(serv
         p.get_by_role('heading',name='Superporteføljen – ny periode').wait_for()
         p.locator('.st-key-aa_mobile_nav_overview button').click()
         p.get_by_role('heading',name='Start',exact=True).wait_for()
-        p.locator('.st-key-aa_mobile_nav_superfund button').click()
+        p.locator('.st-key-aa_area_nav_superfund button').click()
         p.get_by_role('heading',name='Superfondportefølje',exact=True).wait_for()
         # Verify persisted Portfolio selection after returning through the mobile nav.
         p.locator('[data-testid="stExpander"] summary').filter(has_text='Portefølje').first.wait_for()

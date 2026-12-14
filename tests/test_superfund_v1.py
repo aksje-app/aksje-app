@@ -154,13 +154,13 @@ def test_lane_serializes_processes_and_releases_after_exception(local):
 
 def test_pdf_workbook_csv_share_snapshot_and_route():
     from superfund_reports import pdf_bytes,csv_bytes,xlsx_bytes
-    from ui_library.shell import canonical_shell_route,MOBILE_ROUTES
+    from ui_library.shell import canonical_shell_route,AREA_ROUTES
     s={'at':'2026-10-05','model':engine.initial(),'parameters':engine.DEFAULTS}
     assert pdf_bytes(s).startswith(b'%PDF')
     assert xlsx_bytes(s).startswith(b'PK')
     assert b'ISIN' in csv_bytes(s)
     assert canonical_shell_route('superfund')=='superfund'
-    assert any(r.slug=='superfund' for r in MOBILE_ROUTES)
+    assert any(r.slug=='superfund' for r in AREA_ROUTES["portfolio"])
 
 
 def test_reference_is_buy_hold_with_matched_capital(local):

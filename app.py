@@ -8,7 +8,6 @@ if _render_root not in _render_sys.path:
     _render_sys.path.insert(0, _render_root)
 
 # BANNER_SAFE_PRO_V7
-from ui_components import market_pulse, top_movers
 import os
 import re
 import json
@@ -39,10 +38,7 @@ from finansavisen_bjellesau_ui import render_finansavisen_bjellesau_panel
 from folketrygdfondet_ui import render_folketrygdfondet_panel
 from cron_control import cron_status_text, pause_until, clear_pause, activate_full_stop, deactivate_full_stop
 from auth import require_login, render_user_admin
-try:
-    from ui_sidebar_stable import render_stable_sidebar_v18641, inject_rc16_final_sidebar_lock
-except ModuleNotFoundError:
-    from tools.ui_sidebar_stable import render_stable_sidebar_v18641, inject_rc16_final_sidebar_lock
+from ui_sidebar_stable import render_stable_sidebar_v18641
 from settings_store import load_settings, save_settings, reset_settings
 from local_time import (
     AUTO_TIMEZONE, DEFAULT_TIMEZONE, SUPPORTED_TIMEZONES, TIMEZONE_LABELS,
@@ -6221,6 +6217,22 @@ def _render_runtime_diagnostics_v19220_rc8() -> None:
             st.rerun()
 
 
+def _render_database_maintenance():
+    from database_maintenance_ui import render_database_maintenance
+
+    st.subheader("Databasevedlikehold 3.0")
+    render_database_maintenance(st)
+
+
+def _render_full_stop_control(cron_status, *, key_suffix):
+    if cron_status.get("vacation_mode"):
+        if st.button("🔓 Slå av Full stopp", key=f"disable_full_stop_{key_suffix}", width="stretch"):
+            _deactivate_full_stop_v157()
+    elif st.button("⛔ Full stopp / ferie", key=f"activate_full_stop_{key_suffix}", width="stretch"):
+        activate_full_stop()
+        st.rerun()
+
+
 def render_system_admin_workspace(expanded=False):
     """Fase 3: Cron/bakgrunnssøk og systemdrift samlet i Kontrollsenter."""
     st.subheader("System")
@@ -6231,12 +6243,6 @@ def render_system_admin_workspace(expanded=False):
             st.success("Midlertidig visningstilstand er ryddet. Ingen innstillinger, rapporter eller innlogging ble slettet.")
         _render_display_time_settings_v19220_rc8()
         _render_runtime_diagnostics_v19220_rc8()
-        if (current_user or {}).get("role") == "admin":
-            if st.toggle("Vis databasevedlikehold", key="show_database_maintenance_v3"):
-                from database_maintenance_ui import render_database_maintenance
-
-                st.subheader("Databasevedlikehold 3.0")
-                render_database_maintenance(st)
         _cron_settings = load_settings()
         _cron_status = cron_status_text()
         _is_full_stop = bool(_cron_status.get("vacation_mode"))
@@ -6295,13 +6301,7 @@ def render_system_admin_workspace(expanded=False):
 
         s1, s2, s3, s4 = st.columns([1, 1, 1, 2.2])
         with s1:
-            if _is_full_stop:
-                if st.button("🔓 Slå av Full stopp", key="main_disable_full_stop_v157", width="stretch"):
-                    _deactivate_full_stop_v157()
-            else:
-                if st.button("⛔ Full stopp / ferie", key="main_activate_full_stop_v157", width="stretch"):
-                    activate_full_stop()
-                    st.rerun()
+            _render_full_stop_control(_cron_status, key_suffix="system")
         with s2:
             if _cron_status.get("pause_until"):
                 if st.button("Start Gjenoppta nå", key="main_resume_pause_v157", width="stretch"):
@@ -9492,7 +9492,7 @@ def _apply_nav_target_v18658(nav: str) -> bool:
     _clear_control_center_nav_state_v18663()
     st.session_state["ai_control_center_force_nav_v18663"] = nav
     st.session_state["ai_control_center_last_applied_nav_v19016"] = nav
-    if nav == "drift_center":
+    if nav in {"drift_center", "database_maintenance", "findings"}:
         st.session_state["ai_control_center_menu_open_v1863ag"] = False
     elif nav == "dashboard":
         st.session_state["ai_control_center_menu_open_v1863ag"] = True
@@ -9514,15 +9514,14 @@ def _apply_nav_target_v18658(nav: str) -> bool:
         st.session_state["ai_control_center_group_v1863aj"] = "Marked og signaler"
         st.session_state["ai_control_center_active_panel_v1863aj"] = "Top Picks"
         st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav in {"portfolio", "reports", "jobs", "approvals", "operations"}:
-        if nav in {"portfolio", "approvals"}:
-            slug = "learning_portfolio"
-        elif nav == "operations":
-            slug = "operations"
-        else:
-            # Rapporter and Jobber/Planlegger both open Market Intelligence;
-            # the job-profile tab is the first tab in that workspace.
-            slug = "reports"
+    elif nav in {"portfolio", "reports", "jobs", "approvals", "operations", "job_schedule", "autonomous_portfolio"}:
+        slug = {
+            "portfolio": "learning_portfolio",
+            "approvals": "learning_portfolio",
+            "operations": "operations",
+            "job_schedule": "orchestrator",
+            "autonomous_portfolio": "autonomous_portfolio",
+        }.get(nav, "reports")
         st.session_state["ai_control_center_group_v1863m"] = "Autonomi"
         st.session_state["ai_control_center_active_panel_v1863m"] = "🧠 Autonomi – Kontrollsenter"
         st.session_state["ai_control_center_active_real_panel_v18598"] = "🧠 Autonomi – Kontrollsenter"
@@ -9548,6 +9547,12 @@ def _apply_nav_target_v18658(nav: str) -> bool:
         st.session_state["ai_control_center_active_real_panel_v18598"] = market_panel
         if nav == "quality_valuation":
             st.session_state["market_room_view_v1863cb"] = "Kvalitet og prising"
+        st.session_state["ai_control_center_menu_open_v1863ag"] = False
+    elif nav == "alpha_radar":
+        panel = "📡 Marked – Alpha Radar"
+        st.session_state["ai_control_center_group_v1863aj"] = "Marked og signaler"
+        st.session_state["ai_control_center_active_panel_v1863aj"] = panel
+        st.session_state["ai_control_center_active_real_panel_v18598"] = panel
         st.session_state["ai_control_center_menu_open_v1863ag"] = False
     elif nav == "long_engine":
         st.session_state["ai_control_center_group_v1863m"] = "Long Engine"
@@ -9710,11 +9715,12 @@ if str(_fresh_native_route.get("source", "")).startswith("AURORA_MOBILE_NAV"):
     _apply_nav_target_v18658(_fresh_native_route["nav"])
     st.session_state["persistent_nav_bootstrap_done_v18661"] = True
 _apply_mobile_nav_query_v18646()
-_ab_route = canonical_shell_route(st.session_state.get("active_nav_target_v18674c") or "overview")
+_active_nav = st.session_state.get("active_nav_target_v18674c") or "overview"
+_ab_route = canonical_shell_route(_active_nav)
 show_drift_controls_v1863cc = render_stable_sidebar_v18641(st, current_user, render_user_admin)
 if use_v2_shell():
     inject_design_system(st, module=_ab_route)
-    render_shell(st, _ab_route, {})
+    render_shell(st, _active_nav, {"is_admin": (current_user or {}).get("role") == "admin"})
 render_sidebar_clock_v19220_rc163(st)
 from ui_library.work_progress import render_live_work
 @st.fragment(run_every="15s")
@@ -9793,30 +9799,25 @@ _active_nav_v19170rc2 = str(
     or ""
 ).strip().lower()
 if _active_nav_v19170rc2 in {"drift", "driftssenter", "drift_center"}:
-    st.markdown("# 🧭 Driftssenter")
-    st.caption("Samlet kontrollflate for kontrollert aktivering av trinn 1–8. AI Kontrollsenter og rapportmotor er uendret.")
+    if (current_user or {}).get("role") == "admin":
+        _render_full_stop_control(cron_status_text(), key_suffix="drift")
     render_drift_center(st, current_user=current_user)
     st.stop()
 
+if _active_nav == "database_maintenance":
+    if (current_user or {}).get("role") == "admin":
+        _render_database_maintenance()
+    else:
+        st.error("Databasevedlikehold krever administratortilgang.")
+    st.stop()
 
-# v18.6.47: mobilnavigasjon er ekte lenker som setter mobile_nav og utløser rerun.
-_mobile_nav_links_v18646 = {
-    "dashboard": _mobile_nav_href_v18646("dashboard"),
-    "analysis": _mobile_nav_href_v18646("analysis"),
-    "top_picks": _mobile_nav_href_v18646("top_picks"),
-    "long_engine": _mobile_nav_href_v18646("long_engine"),
-    "ai": _mobile_nav_href_v18646("ai"),
-    "autonomy": _mobile_nav_href_v18646("autonomy"),
-    "fx_alerts": _mobile_nav_href_v18646("fx_alerts"),
-    "portfolio": _mobile_nav_href_v18646("portfolio"),
-    "reports": _mobile_nav_href_v18646("reports"),
-    "paper_trading": _mobile_nav_href_v18646("paper_trading"),
-    "jobs": _mobile_nav_href_v18646("jobs"),
-    "approvals": _mobile_nav_href_v18646("approvals"),
-    "alerts": _mobile_nav_href_v18646("alerts"),
-    "drift_center": _mobile_nav_href_v18646("drift_center"),
-    "system": _mobile_nav_href_v18646("system"),
-}
+if _active_nav == "findings":
+    from research_findings_dashboard import render as render_research_findings
+
+    render_research_findings(st)
+    st.stop()
+
+
 _ui_mode_v19022 = str(st.session_state.get("ui_experience_mode_v19022") or UX_SIMPLE_MODE_V19022)
 # v19.4.0: Do not inject a second mobile/navigation DOM into the main page.
 # Streamlit's responsive sidebar is the single navigation surface on both
@@ -10187,25 +10188,6 @@ html body .stApp .v18647-top-status .v18532-status-row {
 </style>
 """, unsafe_allow_html=True)
 
-# v18.6.47: Admin/Drift er flyttet ut av venstresiden og inn i en liten toppmeny.
-_col_admin_v18647, _col_drift_v18647, _col_space_v18647 = st.columns([1.8, 1.8, 5.4])
-with _col_admin_v18647:
-    if st.button("Admin", key="top_admin_menu_v18647", help="Åpne System/admin i AI Kontrollsenter"):
-        st.session_state["ai_control_center_group_v1863m"] = "System"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "System/admin"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "System/admin"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-        try:
-            st.rerun()
-        except Exception:
-            pass
-with _col_drift_v18647:
-    if st.button("Driftssenter", key="top_drift_menu_v19170rc2", help="Åpne eget Driftssenter med steg 1–8"):
-        _apply_nav_target_v18658("drift_center")
-        try:
-            st.rerun()
-        except Exception:
-            pass
 show_drift_controls_v1863cc = False
 
 # v18.5.34: samlet toppstatus og tradingkontroller rett under global topbar.
@@ -19276,522 +19258,3 @@ else:
     )
 _finish_control_center_render_cycle_v1863ax()
 st.stop()
-
-# v18.5.34: driftstatus, børstatus og trading-kontroller er flyttet til toppområdet.
-# Gammel separat statusstripe her er fjernet for å unngå dupliserte bokser lenger nede.
-
-if 'top_picks' in locals():
-    market_pulse(top_picks)
-    top_movers(top_picks)
-
-st.caption("Smartere scoring med momentum, trend, risiko, P/E, kvalitet, vekst, gjeld, nyheter, insiderhendelser og backtesting. System/admin er flyttet til AI Kontrollsenter.")
-# v18.5.35: System/admin renderes kun i valgt Kontrollsenter-panel.
-
-if search.strip():
-    tickers_us = [search.strip().upper()]
-    tickers_no = []
-    tickers_se = []
-    tickers_all = tickers_us
-else:
-    tickers_us = resolve_universe_tickers(["USA"], max_count=max_count)
-    tickers_no = resolve_universe_tickers(["Norge"], max_count=max_count)
-    tickers_se = resolve_universe_tickers(["Sverige"], max_count=max_count)
-    tickers_all = resolve_universe_tickers(["Alle"], max_count=max_count)
-
-dynamic_watchlist = get_dynamic_watchlist(mode, max_count, tickers_us, tickers_no, tickers_se, tickers_all)
-
-# v18.5.35: Watchlist/varselkontroll er flyttet inn i AI Kontrollsenter.
-# Hovedsiden viser ikke lenger egen watchlist-boks eller scanner skjult; panel/kall kjøres bare når brukeren åpner
-# Kontrollsenter -> Watchlist/signaler og trykker egen knapp.
-watchlist_tickers = list(st.session_state.get("latest_watchlist_tickers_v156", []) or [])
-auto_watchlist_alerts = bool(_alert_runtime_settings.get("notify_watchlist_signal_changes", True))
-watchlist_scan_limit = int(_alert_runtime_settings.get("watchlist_scan_limit", 30) or 30)
-manual_watchlist_scan = False
-
-# v18.5.31: aktivt hovedpanel velges nå i toppområdet over ticker-banneret.
-
-if active_panel == "🇺🇸 USA":
-    run_main_usa = st.button("Kjør / oppdater USA-rangering", key="main_panel_run_usa_v1863r", type="primary")
-    us_results = cached_auto_rank_market("USA", tickers_us, max_count=max_count, use_news=False, force_manual_fetch=run_main_usa)
-    render_ranking(us_results, "Marked Dynamisk rangering USA/S&P 500")
-    render_analysis(us_results, "USA")
-
-elif active_panel == "🇳🇴 Norge":
-    run_main_no = st.button("Kjør / oppdater Norge-rangering", key="main_panel_run_no_v1863r", type="primary")
-    no_results = cached_auto_rank_market("Norge", tickers_no, max_count=max_count, use_news=False, force_manual_fetch=run_main_no)
-    render_ranking(no_results, "🇳🇴 Dynamisk rangering Norge")
-    render_analysis(no_results, "Norge")
-
-elif active_panel == "🇸🇪 Sverige":
-    run_main_se = st.button("Kjør / oppdater Sverige-rangering", key="main_panel_run_se_v1863r", type="primary")
-    se_results = cached_auto_rank_market("Sverige", tickers_se, max_count=max_count, use_news=False, force_manual_fetch=run_main_se)
-    render_ranking(se_results, "🇸🇪 Dynamisk rangering Sverige")
-    render_analysis(se_results, "Sverige")
-
-elif active_panel == "Norden":
-    tickers_nordic = list(tickers_no or []) + list(tickers_se or [])
-    run_main_nordic = st.button("Kjør / oppdater Norden-rangering", key="main_panel_run_norden_v1863r", type="primary")
-    nordic_results = cached_auto_rank_market("Norden", tickers_nordic, max_count=max_count, use_news=False, force_manual_fetch=run_main_nordic)
-    render_ranking(nordic_results, "Norden Dynamisk rangering Norden")
-    render_analysis(nordic_results, "Norden")
-
-elif active_panel == "Aktivt univers":
-    active_universe_tickers = _source_tickers_for_interactive("Smart Universe Picker")
-    if not active_universe_tickers:
-        st.info("Ingen aktivt univers er lagret ennå. Åpne AI Kontrollsenter -> Analyseunivers og sett Smart Universe Picker som aktivt aksjeunivers.")
-    else:
-        run_main_active = st.button("Kjør / oppdater aktivt univers", key="main_panel_run_active_universe_v1863r", type="primary")
-        active_results = cached_auto_rank_market("Smart Universe Picker", active_universe_tickers, max_count=max_count, use_news=False, force_manual_fetch=run_main_active)
-        render_ranking(active_results, "🎯 Dynamisk rangering aktivt univers")
-        render_analysis(active_results, "Smart Universe Picker")
-
-elif active_panel in {"Top Picks", "Top Picks Top Picks"}:
-    st.subheader("Top Picks Automatiske Top Picks")
-    st.caption(
-        "Top Picks = beste kandidater totalt. "
-        "Kjøp nå = kandidater som også har grønt teknisk signal akkurat nå."
-    )
-
-    scan_market = st.radio("Velg marked for Top Picks", production_market_scope_options(include_aggregate=True), horizontal=True)
-
-    _market_labels_v1863j = {market: canonical_market_scope_label(market) for market in production_market_scope_options(include_aggregate=True)}
-    source_tickers = resolve_universe_tickers([scan_market], max_count=int(max_count or 30))
-
-    def _latest_market_rows_v1863j(market_name):
-        latest = st.session_state.get("latest_rankings_v148", {}) or {}
-        for key in (market_name, f"TopPicks_{market_name}"):
-            rows = latest.get(key)
-            if rows:
-                return list(rows)
-        cache = st.session_state.get(f"rank_cache_v148_{market_name}") or {}
-        rows = (cache.get("data") or [])
-        return list(rows) if rows else []
-
-    def _top_picks_from_cached_markets_v1863j(market_name):
-        if market_name == "Alle":
-            markets = expand_market_scope("Alle")
-        elif market_name == "Norden":
-            markets = ["Norge", "Sverige", "Finland", "Danmark"]
-        else:
-            markets = [market_name]
-        combined = []
-        for name in markets:
-            combined.extend(_latest_market_rows_v1863j(name))
-        if not combined:
-            return []
-        return _ranked_for_display(build_top_picks(combined, min_score=min_top_pick_score, max_items=int(max_count or len(combined) or 15)))
-
-    _guard_summary = market_guard_summary(source_tickers)
-    st.caption(_guard_summary)
-    st.caption("Datakvalitet: " + format_data_trust_line({"data_quality": "CACHED" if not bool(open_markets()) else "LIVE"}))
-
-    _open_now = bool(open_markets())
-    _manual_fetch_closed = False
-
-    if not _open_now:
-        st.warning(
-            "Alle relevante markeder er stengt. Top Picks bruker cache hvis mulig. "
-            "Hvis cache er tom etter deploy/restart, kan listen bli tom."
-        )
-        _manual_fetch_closed = st.checkbox(
-            "Hent data manuelt likevel",
-            value=False,
-            help="Gjelder bare visning i appen. Cron/auto-trading holder seg fortsatt stengt.",
-            key=f"manual_fetch_closed_{scan_market}",
-        )
-
-    with work_status(st, "Finner beste kandidater..."):
-        if not _manual_fetch_closed and not _open_now:
-            ranked = _top_picks_from_cached_markets_v1863j(scan_market)
-        else:
-            ranked = cached_auto_rank_market(
-                f"TopPicks_{scan_market}",
-                source_tickers,
-                max_count=max_count,
-                use_news=False,
-                force_manual_fetch=_manual_fetch_closed,
-            )
-        if not _manual_fetch_closed and not _open_now:
-            top_picks = _ranked_for_display(ranked)
-        else:
-            top_picks = _ranked_for_display(build_top_picks(ranked, min_score=min_top_pick_score, max_items=int(max_count or len(ranked or []) or 15)))
-        buy_now_picks = _ranked_for_display([x for x in top_picks if is_buy_now_item(x)])
-        latest = st.session_state.setdefault("latest_rankings_v148", {})
-        latest[f"TopPicks_{scan_market}"] = top_picks or []
-        if _manual_fetch_closed and top_picks:
-            st.success(f"Manuell henting utført for {scan_market}: {len(top_picks)} kandidater funnet ✅")
-        elif _manual_fetch_closed and not top_picks:
-            st.warning(f"Manuell henting forsøkt for {scan_market}, men datakilden ga ingen rangerbare kandidater.")
-
-    if not top_picks and not _manual_fetch_closed and not _open_now:
-        st.info(
-            f"Ingen lagret rangering for {_market_labels_v1863j.get(scan_market, scan_market)}. "
-            "Kryss av for 'Hent data manuelt likevel' hvis du vil analysere utenfor åpningstid. "
-            "Dette starter ikke auto-trading."
-        )
-
-    top_pick_view = st.radio("Top Picks-visning", ["Top Picks Top Picks", "🟢 Kjøp nå"], horizontal=True, key=f"top_pick_view_{scan_market}_v148")
-
-    if top_pick_view == "Top Picks Top Picks":
-        render_ranking(top_picks, f"Top Picks Top Picks {_market_labels_v1863j.get(scan_market, scan_market)}")
-        st.caption("Merk: En aksje kan være sterk totalt, men fortsatt ha VENT/UNNGÅ hvis teknisk timing er dårlig.")
-        render_analysis(top_picks, f"TopPicks_{scan_market}")
-    else:
-        if buy_now_picks:
-            _saved_candidates = save_latest_buy_now_candidates(buy_now_picks, scan_market)
-            st.info(f"Disse er kandidater med grønt teknisk signal akkurat nå. {len(_saved_candidates)} kandidater er lagret til Cron-prioritering. Auto-kjøp skjer via Cron, eller knappen 'Kjør auto-kjøp nå'.")
-            _market_bulk_gate_v19143 = paper_trading_decision()
-            if st.button(
-                f"🟢 Paper-kjøp alle Kjøp nå ({len(buy_now_picks)})",
-                key=f"paper_buy_all_{scan_market}",
-                disabled=not _market_bulk_gate_v19143.allowed,
-                help=_market_bulk_gate_v19143.reason if not _market_bulk_gate_v19143.allowed else None,
-            ):
-                _messages = []
-                for _item in buy_now_picks:
-                    _ticker = _item.get("ticker")
-                    _price, _change = get_item_price_change(_item)
-                    _decision = card_decision_for_item(_item)
-                    if _price is None:
-                        _messages.append(f"{_ticker}: mangler pris")
-                        continue
-                    _ok, _msg = paper_buy(_ticker, _price, int(_decision.get("confidence", 0) or 0), f"UI Kjøp nå alle: {scan_market}")
-                    _messages.append(_msg)
-                _joined = " | ".join(_messages[:8])
-                if any("blokkert" in str(m).lower() or "ikke nok" in str(m).lower() or "mangler" in str(m).lower() for m in _messages):
-                    st.warning(_joined)
-                else:
-                    st.success(_joined)
-                st.rerun()
-
-            render_ranking(buy_now_picks, f"🟢 Kjøp nå {_market_labels_v1863j.get(scan_market, scan_market)}")
-            render_analysis(buy_now_picks, f"KjopNa_{scan_market}")
-        else:
-            st.warning("Ingen aksjer har grønt teknisk kjøpssignal akkurat nå.")
-            st.caption("Systemet tvinger ikke kjøp når timing/risiko ikke er god nok.")
-
-elif str(active_panel or "").endswith("IPO"):
-    render_ipo()
-
-elif "Paper Trading" in str(active_panel or ""):
-    render_paper_trading_dashboard()
-
-# Etter første godkjente kjøring slås engangsflagget av. Cache brukes ved vanlige widget-reruns.
-st.session_state["heavy_update_allowed_v148"] = False
-_finish_global_apply_v161()
-
-st.markdown("""
-<style>
-/* v18.6.9: compact action buttons after legacy CSS. */
-html body .stApp div[data-testid="stButton"] > button,
-html body .stApp div[data-testid="stDownloadButton"] > button,
-html body .stApp div[data-testid="stFormSubmitButton"] > button {
-    width: auto !important;
-    min-width: 0 !important;
-    max-width: min(100%, 360px) !important;
-    min-height: 31px !important;
-    padding: .26rem .66rem !important;
-    margin: .06rem .18rem .12rem 0 !important;
-    border-radius: 8px !important;
-    border: 1px solid rgba(96,165,250,.42) !important;
-    background: linear-gradient(180deg, rgba(15,118,160,.74), rgba(8,47,73,.92)) !important;
-    color: #f8fafc !important;
-    -webkit-text-fill-color: #f8fafc !important;
-    font-size: .82rem !important;
-    font-weight: 850 !important;
-    line-height: 1.12 !important;
-    box-shadow: 0 3px 10px rgba(14,165,233,.12), 0 0 0 1px rgba(255,255,255,.06) inset !important;
-    text-shadow: none !important;
-    white-space: normal !important;
-    overflow-wrap: anywhere !important;
-}
-html body .stApp div[data-testid="stButton"] > button:hover,
-html body .stApp div[data-testid="stDownloadButton"] > button:hover,
-html body .stApp div[data-testid="stFormSubmitButton"] > button:hover {
-    border-color: rgba(125,211,252,.78) !important;
-    background: linear-gradient(180deg, rgba(14,165,233,.70), rgba(8,47,73,.94)) !important;
-    box-shadow: 0 5px 14px rgba(14,165,233,.20), 0 0 0 1px rgba(255,255,255,.10) inset !important;
-}
-html body .stApp div[data-testid="stButton"] > button[kind="primary"],
-html body .stApp div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
-    border-color: rgba(52,211,153,.58) !important;
-    background: linear-gradient(180deg, rgba(30,41,59,.96), rgba(15,23,42,.98)) !important;
-}
-html body .stApp div[data-testid="stButton"] > button:disabled,
-html body .stApp div[data-testid="stDownloadButton"] > button:disabled,
-html body .stApp div[data-testid="stFormSubmitButton"] > button:disabled {
-    max-width: min(100%, 360px) !important;
-    opacity: .72 !important;
-    background: linear-gradient(180deg, rgba(51,65,85,.82), rgba(30,41,59,.90)) !important;
-    border-color: rgba(148,163,184,.52) !important;
-}
-/* v18.6.19: final compact action style. Prevent old full-width blue bars from leaking into panels. */
-html body .stApp div[data-testid="stButton"] > button,
-html body .stApp div[data-testid="stDownloadButton"] > button,
-html body .stApp div[data-testid="stFormSubmitButton"] > button,
-html body .stApp div[data-testid="stLinkButton"] > a {
-    width: fit-content !important;
-    min-width: 74px !important;
-    max-width: min(100%, 220px) !important;
-    min-height: 28px !important;
-    padding: .20rem .50rem !important;
-    margin: .05rem .16rem .10rem 0 !important;
-    border-radius: 7px !important;
-    border: 1px solid rgba(71,85,105,.72) !important;
-    background: linear-gradient(180deg, rgba(30,41,59,.96), rgba(15,23,42,.98)) !important;
-    color: #e5f2ff !important;
-    -webkit-text-fill-color: #e5f2ff !important;
-    font-size: .78rem !important;
-    font-weight: 850 !important;
-    line-height: 1.08 !important;
-    box-shadow: 0 1px 4px rgba(0,0,0,.14), 0 0 0 1px rgba(255,255,255,.04) inset !important;
-}
-html body .stApp div[data-testid="stButton"] > button[kind="primary"],
-html body .stApp div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
-    border-color: rgba(52,211,153,.62) !important;
-    background: linear-gradient(180deg, rgba(20,83,45,.74), rgba(15,23,42,.98)) !important;
-}
-html body .stApp div[data-testid="stButton"] > button:hover,
-html body .stApp div[data-testid="stDownloadButton"] > button:hover,
-html body .stApp div[data-testid="stFormSubmitButton"] > button:hover,
-html body .stApp div[data-testid="stLinkButton"] > a:hover {
-    border-color: rgba(148,163,184,.72) !important;
-    background: linear-gradient(180deg, rgba(30,41,59,.98), rgba(15,23,42,.98)) !important;
-}
-html body .stApp .paper-trade-box-v18615 {
-    border: 1px solid rgba(96,165,250,.30);
-    background: rgba(15,23,42,.34);
-    border-radius: 8px;
-    padding: .58rem .66rem .40rem .66rem;
-    margin-bottom: .55rem;
-}
-
-
-/* v18.6.38: KPI, sidebar, banner og kontrollsenter phase 4 */
-html body .stApp .dash2026-kpi-card {
-  min-height: 80px !important;
-  padding: .62rem .78rem !important;
-  border-radius: 18px !important;
-}
-html body .stApp .dash2026-kpi-value {
-  font-size: 1.55rem !important;
-  line-height: 1.02 !important;
-}
-html body .stApp .dash2026-kpi-sub {
-  white-space: normal !important;
-  line-height: 1.18 !important;
-}
-/* v19.17.0 RC7: banner cards, missing-data state and macro symbol mapping. */
-html body .stApp .ticker-card,
-html body .stApp .live-banner-card,
-html body .stApp .special-watch-card,
-html body .stApp .ticker-tape-item {
-  height: 66px !important;
-  min-height: 66px !important;
-  max-height: none !important;
-  padding-top: 6px !important;
-  padding-bottom: 6px !important;
-  overflow: visible !important;
-}
-html body .stApp .ticker-tape,
-html body .stApp .ticker-tape-track,
-html body .stApp .live-banner-strip,
-html body .stApp .special-watch-strip {
-  min-height: 80px !important;
-  max-height: none !important;
-  overflow: visible !important;
-}
-html body .stApp .ticker-info {
-  min-height: 54px !important;
-  overflow: visible !important;
-}
-html body .stApp .ticker-change {
-  display: block !important;
-  min-height: 14px !important;
-  line-height: 1.15 !important;
-  margin-top: 2px !important;
-  overflow: visible !important;
-}
-html body .stApp .ticker-spark svg,
-html body .stApp .sparkline svg {
-  max-height: 28px !important;
-}
-html body section[data-testid="stSidebar"] .auth-sidebar-card {
-  padding: .60rem .50rem !important;
-  margin: .48rem 0 .45rem 0 !important;
-  border-radius: 18px !important;
-  background: linear-gradient(180deg, rgba(8,47,73,.82), rgba(15,23,42,.88)) !important;
-}
-html body section[data-testid="stSidebar"] .auth-sidebar-title {
-  font-size: .70rem !important;
-  letter-spacing: .06em !important;
-  text-transform: uppercase !important;
-}
-html body section[data-testid="stSidebar"] .auth-sidebar-user {
-  display:block !important;
-  font-size: .76rem !important;
-  line-height: 1.22 !important;
-}
-html body section[data-testid="stSidebar"] .auth-remember-chip {
-  font-size: .66rem !important;
-  padding: .20rem .42rem !important;
-  margin-top: .36rem !important;
-}
-html body section[data-testid="stSidebar"] .sidebar2026-nav-item {
-  min-height: 38px !important;
-  padding: .40rem .46rem !important;
-  border-radius: 15px !important;
-}
-html body .stApp .ptw-control-selector-shell div[data-testid="stSelectbox"],
-html body .stApp .ptw-control-selector-shell label:has(+ div[data-baseweb="select"]) {
-  max-width: 520px !important;
-}
-html body .stApp .ptw-control-selector-shell div[data-testid="stButton"] button {
-  min-height: 76px !important;
-  align-items: flex-start !important;
-  white-space: normal !important;
-  line-height: 1.15 !important;
-  font-size: .88rem !important;
-}
-html body .stApp .ptw-control-mini-title {
-  margin-top: .55rem !important;
-  margin-bottom: .30rem !important;
-}
-html body .stApp .ptw-control-submenu div[data-testid="stButton"] button {
-  min-height: 54px !important;
-  font-size: .80rem !important;
-}
-@media (max-width: 760px) {
-  html body .stApp .dash2026-kpi-grid { grid-template-columns: 1fr !important; }
-  html body .stApp .ticker-card,
-  html body .stApp .live-banner-card,
-  html body .stApp .special-watch-card,
-  html body .stApp .ticker-tape-item {
-    height: 62px !important;
-    min-height: 62px !important;
-    max-height: none !important;
-  }
-  html body .stApp .ptw-control-selector-shell div[data-testid="stButton"] button {
-    min-height: 54px !important;
-    font-size: .78rem !important;
-  }
-}
-</style>
-""", unsafe_allow_html=True)
-
-
-
-# v18.6.67: Professional UI Refactor – final global density pass.
-
-
-# v19.5.0: Preserve the former late CSS override order.
-inject_final_density_styles_v1950()
-
-# v18.8.7: accessibility/readability layer. Deliberately global so explanatory
-# text and checkbox controls remain legible on high-resolution desktop screens
-# as well as mobile, without changing any widget keys or behavior.
-st.markdown("""
-<style>
-html body .stApp [data-testid="stCaptionContainer"],
-html body .stApp .stCaption,
-html body .stApp .compact-mobile-note,
-html body .stApp .v15-inline-help,
-html body .stApp .info-mini-sub,
-html body .stApp .info-mini-small,
-html body .stApp .v18574-global-status .sub,
-html body .stApp .v18574-global-status .main {
-    color: #cbd5e1 !important;
-    opacity: 1 !important;
-    font-size: clamp(.90rem, .78rem + .18vw, 1.06rem) !important;
-    line-height: 1.48 !important;
-    font-weight: 650 !important;
-    white-space: normal !important;
-    overflow-wrap: anywhere !important;
-}
-html body .stApp .v18574-global-status {
-    min-height: 42px !important;
-    padding: .62rem .85rem !important;
-    display: flex !important;
-    align-items: center !important;
-    flex-wrap: wrap !important;
-    gap: .3rem .55rem !important;
-}
-html body .stApp div[data-testid="stAlert"] p,
-html body .stApp div[data-testid="stNotification"] p {
-    font-size: clamp(.92rem, .82rem + .14vw, 1.04rem) !important;
-    line-height: 1.45 !important;
-    overflow-wrap: anywhere !important;
-}
-html body .stApp div[data-testid="stCheckbox"] label {
-    min-height: 34px !important;
-    gap: .58rem !important;
-    align-items: center !important;
-}
-html body .stApp div[data-testid="stCheckbox"] label p {
-    color: #f1f5f9 !important;
-    font-size: clamp(.94rem, .84rem + .16vw, 1.08rem) !important;
-    line-height: 1.35 !important;
-    font-weight: 750 !important;
-}
-html body .stApp div[data-testid="stCheckbox"] label > div:first-child,
-html body .stApp div[data-testid="stCheckbox"] [data-baseweb="checkbox"] > div:first-child {
-    width: 21px !important;
-    height: 21px !important;
-    min-width: 21px !important;
-}
-html body .stApp [data-testid="stVerticalBlockBorderWrapper"] {
-    min-width: 0 !important;
-}
-html body .stApp [data-testid="stVerticalBlockBorderWrapper"] p,
-html body .stApp [data-testid="stVerticalBlockBorderWrapper"] div {
-    overflow-wrap: anywhere;
-}
-@media (min-width: 1400px) {
-    html body .stApp [data-testid="stCaptionContainer"], html body .stApp .stCaption {
-        font-size: 1rem !important;
-    }
-    html body .stApp div[data-testid="stCheckbox"] label p { font-size: 1.02rem !important; }
-}
-</style>
-""", unsafe_allow_html=True)
-
-def add_rsi_current_box(fig, rsi):
-    try:
-        current_rsi = float(rsi.dropna().iloc[-1])
-
-        if current_rsi >= 80:
-            status, icon = "ekstremt overkjøpt", "🔥"
-        elif current_rsi >= 70:
-            status, icon = "overkjøpt", "!"
-        elif current_rsi <= 30:
-            status, icon = "oversolgt", "🧊"
-        else:
-            status, icon = "nøytral", "📊"
-
-        fig.add_annotation(
-            text=f"{icon} Gjeldende RSI: <b>{current_rsi:.1f}</b> · {status}",
-            xref="paper",
-            yref="paper",
-            x=0.01,
-            y=1.15,
-            showarrow=False,
-            font=dict(size=15, color="white"),
-            bgcolor="rgba(30,41,59,0.95)",
-            bordercolor="rgba(255,255,255,0.3)",
-            borderwidth=1,
-        )
-    except:
-        pass
-    return fig
-# v18.4.9: Legacy forecast section removed. Forecast lives in AI Kontrollsenter.
-# legacy test marker: key="top_apply_all_changes_v18570"
-# legacy test marker: c1, c2 = st.columns([1.15, 1.15], gap="small")
-# legacy test marker: data-ui-path='active-global-update-v18590'
-# legacy test marker: main_auto_verify_pushover_v18590
-# legacy test marker: main_auto_send_test_pushover_v18590
-# legacy test marker: top_apply_all_changes_v18590
-# v18.6.41: Sidebar CSS/rendering moved to ui_sidebar_stable.py.
-
-
-# v19.22.0 RC16: final CSS cascade lock after every legacy style block.
-inject_rc16_final_sidebar_lock(st)

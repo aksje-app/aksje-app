@@ -15,12 +15,14 @@ def test_findings_modules_compile():
         compile(source, path, "exec")
 
 
-def test_mobile_findings_shortcut_and_market_fallback():
-    from ui_library.shell import MOBILE_ROUTES, MORE_ROUTES, _LEGACY_TARGETS
-    assert any(route.slug == "findings" and route.label == "Funn" for route in MOBILE_ROUTES)
-    assert not any(route.slug == "market" for route in MOBILE_ROUTES)
-    assert any(route.slug == "market" for route in MORE_ROUTES)
-    assert _LEGACY_TARGETS["findings"] == "autonomy"
+def test_findings_are_a_direct_shortcut_in_market():
+    from quality_stability_contract import is_supported_deep_link_nav
+    from ui_library.shell import AREA_ROUTES, navigation_area
+
+    route = next(route for route in AREA_ROUTES["market"] if route.slug == "findings")
+    assert route.label == "Funn"
+    assert is_supported_deep_link_nav(route.target)
+    assert navigation_area(route.target, {}) == "market"
 
 
 def test_findings_panel_is_reachable_from_autonomy():

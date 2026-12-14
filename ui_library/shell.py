@@ -2,34 +2,103 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Mapping
+
 
 @dataclass(frozen=True)
 class ShellRoute:
     slug: str
     label: str
-    module: str
+    target: str
+    icon: str
 
-DESKTOP_ROUTES=(ShellRoute("overview","Start","overview"),ShellRoute("superfund","Superfond","portfolio"),ShellRoute("portfolio","Porteføljer","portfolio"),ShellRoute("market","Marked","market"),ShellRoute("quality","Kvalitet","market"),ShellRoute("autonomy","Autonomi","autonomy"),ShellRoute("reports","Rapporter","reports"),ShellRoute("operations","Drift","operations"))
-MOBILE_ROUTES=(ShellRoute("overview","Start","overview"),ShellRoute("superfund","Superfond","portfolio"),ShellRoute("portfolio","Portefølje","portfolio"),ShellRoute("findings","Funn","autonomy"),ShellRoute("quality","Kvalitet","market"),ShellRoute("alerts","Varsler","operations"),ShellRoute("more","Mer","overview"))
-MORE_ROUTES=(
-    ShellRoute("market","Marked","market"),
-    ShellRoute("autonomy","Autonomi","autonomy"),
-    ShellRoute("reports","Rapporter","reports"),
-    ShellRoute("jobs","Jobber/planlegger","operations"),
-    ShellRoute("approvals","Godkjenninger","autonomy"),
-    ShellRoute("paper","Paper Trading","portfolio"),
-    ShellRoute("fx_alerts","Valuta","market"),
-    ShellRoute("operations","Drift","operations"),
-    ShellRoute("settings","Innstillinger","operations"),
+
+MAIN_ROUTES = (
+    ShellRoute("overview", "Start", "dashboard", "⌂"),
+    ShellRoute("market", "Marked", "market", "⌁"),
+    ShellRoute("portfolio", "Porteføljer", "portfolio", "▣"),
+    ShellRoute("reports", "Rapporter", "reports", "▤"),
+    ShellRoute("operations", "Drift", "drift_center", "⚙"),
 )
-_ALIASES={"paper":"portfolio","paper_trading":"portfolio","super_portfolio":"market","long_engine":"market","analysis":"market","top_picks":"market","quality_valuation":"quality","control_center":"overview","system":"operations","settings":"operations","jobs":"operations","approvals":"autonomy","fx_alerts":"market","drift_center":"operations"}
-_LEGACY_TARGETS={"superfund":"superfund","overview":"dashboard","portfolio":"portfolio","market":"market","findings":"autonomy","quality":"quality_valuation","autonomy":"autonomy","reports":"reports","operations":"drift_center","alerts":"alerts","more":"system","jobs":"jobs","approvals":"approvals","paper":"paper_trading","fx_alerts":"fx_alerts","settings":"system"}
-_NAV_ICONS={"superfund":"◉","overview":"⌂","portfolio":"▣","market":"⌁","findings":"▥","quality":"◆","alerts":"!","more":"•••","autonomy":"◈","reports":"▤","jobs":"◷","approvals":"✓","paper":"◇","fx_alerts":"¤","operations":"⚙","settings":"⚙"}
+DESKTOP_ROUTES = MOBILE_ROUTES = MAIN_ROUTES
+
+AREA_ROUTES = {
+    "overview": (
+        ShellRoute("superfund", "Superfond", "superfund", "◉"),
+    ),
+    "market": (
+        ShellRoute("quality", "Kvalitet", "quality_valuation", "◆"),
+        ShellRoute("top_picks", "Top Picks", "top_picks", "★"),
+        ShellRoute("findings", "Funn", "findings", "▥"),
+        ShellRoute("alpha_radar", "Alpha Radar", "alpha_radar", "⌁"),
+    ),
+    "portfolio": (
+        ShellRoute("superfund", "Superfond", "superfund", "◉"),
+        ShellRoute("super_portfolio", "Super Portfolio", "super_portfolio", "◈"),
+        ShellRoute("paper", "Paper Trading", "paper_trading", "◇"),
+        ShellRoute("autonomous_portfolio", "Autonom portefølje", "autonomous_portfolio", "◈"),
+    ),
+    "operations": (
+        ShellRoute("job_schedule", "Planlegger", "job_schedule", "◷"),
+        ShellRoute("alerts", "Varsler", "alerts", "!"),
+        ShellRoute("approvals", "Godkjenninger", "approvals", "✓"),
+        ShellRoute("settings", "Innstillinger og Full stopp", "system", "⚙"),
+        ShellRoute("database", "Databasevedlikehold", "database_maintenance", "▤"),
+    ),
+}
+ADVANCED_ROUTES = (
+    ShellRoute("autonomy", "Autonomi og strategier", "autonomy", "◈"),
+    ShellRoute("analysis", "AI Kandidattest", "analysis", "◇"),
+    ShellRoute("ai", "AI-verktøy", "ai", "◆"),
+    ShellRoute("long_engine", "Long Engine", "long_engine", "⌁"),
+)
+_LEGACY_TARGETS = {
+    item.slug: item.target
+    for item in (*MAIN_ROUTES, *ADVANCED_ROUTES, *(route for routes in AREA_ROUTES.values() for route in routes))
+}
+
+# Keep page routing distinct from the selected navigation area. In particular
+# quality and reports use their page routes for old report links.
+_PAGE_ALIASES = {
+    "paper": "portfolio", "paper_trading": "portfolio", "super_portfolio": "market",
+    "superportfolio": "market", "long_engine": "market", "analysis": "market",
+    "top_picks": "market", "findings": "market", "quality_valuation": "quality",
+    "control_center": "overview", "system": "operations", "settings": "operations",
+    "jobs": "operations", "approvals": "autonomy", "fx_alerts": "market",
+    "drift_center": "operations", "database_maintenance": "operations",
+    "alpha_radar": "market", "autonomous_portfolio": "portfolio", "job_schedule": "operations",
+}
+_PAGE_ROUTES = {item.slug for item in MAIN_ROUTES} | {"superfund", "quality", "autonomy", "alerts", "more"}
+
 
 def canonical_shell_route(value: str) -> str:
-    slug=str(value or "overview").strip().lower().replace("-","_")
-    return _ALIASES.get(slug,slug if slug in {r.slug for r in DESKTOP_ROUTES}|{"alerts","more"} else "overview")
+    slug = str(value or "overview").strip().lower().replace("-", "_")
+    return _PAGE_ALIASES.get(slug, slug if slug in _PAGE_ROUTES else "overview")
+
+
+def navigation_area(route: str, state) -> str:
+    target = str(route or "").strip().lower()
+    if target in {"super_portfolio", "superportfolio"} or (
+        target == "market" and state.get("ai_control_center_active_panel_v1863aj") == "🌍 Super Portfolio"
+    ):
+        return "portfolio"
+    if target in {"alerts", "fx_alerts", "approvals", "jobs", "system", "database_maintenance"}:
+        return "operations"
+    if target in {"autonomy", "autonomous", "autonomi"}:
+        if state.get("show_interim_research_findings"):
+            return "market"
+        workspace = state.get("autonomy_core_workspace_slug_v1882") or state.get(
+            "autonomy_core_workspace_active_slug_v19220_rc7"
+        )
+        if workspace in {"learning_portfolio", "autonomous_portfolio"}:
+            return "portfolio"
+        if workspace == "reports":
+            return "reports"
+        if workspace in {"operations", "orchestrator"}:
+            return "operations"
+        return "market"
+    page = canonical_shell_route(target)
+    return {"superfund": "portfolio", "quality": "market"}.get(page, page)
+
 
 def use_v2_shell() -> bool:
     # Aurora is the production shell after PR #15. The old rollout flag may
@@ -41,89 +110,77 @@ def use_v2_shell() -> bool:
         return True
     return os.getenv("AA_UI_SHELL_V2","1").strip().lower() not in {"0","false","no","off"}
 
-def render_shell(st_module, route: str, status: Mapping[str,Any] | None = None) -> str:
-    current=canonical_shell_route(route); status=status or {}
+def navigate_to(st_module, target: str) -> None:
+    """Queue the same explicit route event for the header, rail and shortcuts."""
+    state = st_module.session_state
+    state["navigation_user_revision_v19143"] = int(state.get("navigation_user_revision_v19143", 0)) + 1
+    state["active_nav_target_v18674c"] = target
+    state["ai_control_center_force_nav_v18663"] = target
+    state.pop("ai_control_center_last_applied_nav_v19016", None)
+    state.pop("ai_control_center_route_lock_v19220_rc6", None)
+    state.pop("autonomy_workspace_route_lease_v19220_rc12", None)
+    state["mobile_nav_last_choice_v19015"] = target
+    state.pop("show_interim_research_findings", None)
+    from navigation_state import queue_global_navigation_route_v19220_rc14, set_global_navigation_state
 
-    def _navigate(target: str) -> None:
-        """Apply the requested route before rerun so the rerun guard cannot restore the old page."""
-        target = str(target or "dashboard").strip().lower() or "dashboard"
-        st_module.session_state["navigation_user_revision_v19143"] = int(st_module.session_state.get("navigation_user_revision_v19143", 0)) + 1
-        st_module.session_state["aa_mobile_more_open"] = False
-        st_module.session_state["active_nav_target_v18674c"] = target
-        st_module.session_state["ai_control_center_force_nav_v18663"] = target
-        # The legacy router owns this marker after it has applied the target.
-        st_module.session_state.pop("ai_control_center_last_applied_nav_v19016", None)
-        st_module.session_state.pop("ai_control_center_route_lock_v19220_rc6", None)
-        st_module.session_state.pop("autonomy_workspace_route_lease_v19220_rc12", None)
-        st_module.session_state["mobile_nav_last_choice_v19015"] = target
-        if target == "autonomy" and st_module.session_state.pop("_open_findings_from_nav", False):
-            st_module.session_state["show_interim_research_findings"] = True
-        try:
-            from navigation_state import queue_global_navigation_route_v19220_rc14
-            queue_global_navigation_route_v19220_rc14(
-                st_module,
-                source="AURORA_MOBILE_NAV_RC1633O",
-                route={"nav": target, "group": "", "panel": "", "tab": "", "subtab": ""},
+    queue_global_navigation_route_v19220_rc14(
+        st_module, source="AURORA_MOBILE_NAV_RC1633O",
+        route={"nav": target, "group": "", "panel": "", "tab": "", "subtab": ""},
+    )
+    for key in ("qv_reports", "qv_report_run", "mobile_nav", "panel", "tab", "subtab"):
+        st_module.query_params.pop(key, None)
+    set_global_navigation_state(st_module, nav=target, group="", panel="", tab="", subtab="")
+
+def render_shell(st_module, route: str, status=None) -> str:
+    current = canonical_shell_route(route)
+    state = getattr(st_module, "session_state", {})
+    area = navigation_area(route, state)
+
+    def menu_html(css):
+        links = []
+        for item in MAIN_ROUTES:
+            active = ' aria-current="page"' if item.slug == area else ""
+            links.append(
+                f'<a href="?aa_nav={item.target}" target="_self" '
+                f'class="aa-ui-nav-link aa-module-{item.slug}"{active}>{item.label}</a>'
             )
-        except Exception:
-            pass
-        from navigation_state import set_global_navigation_state
-        for key in ("qv_reports", "qv_report_run", "mobile_nav", "panel", "tab", "subtab"):
-            st_module.query_params.pop(key, None)
-        set_global_navigation_state(st_module, nav=target, group="", panel="", tab="", subtab="")
+        return f'<nav class="{css}" aria-label="Hovednavigasjon">{"".join(links)}</nav>'
 
-    def nav_link(item: ShellRoute, *, mobile: bool = False) -> str:
-        active=' aria-current="page"' if item.slug==current else ""
-        target=_LEGACY_TARGETS[item.slug]
-        icon=(f'<span class="aa-nav-icon" aria-hidden="true">{_NAV_ICONS.get(item.slug, "•")}</span>' if mobile else "")
-        return f'<a href="?aa_nav={target}" target="_self" class="aa-ui-nav-link aa-module-{item.module}"{active}>{icon}<span>{item.label}</span></a>'
-
-    def nav_html(routes,css):
-        return f'<nav class="{css}" aria-label="Hovednavigasjon">{"".join(nav_link(item) for item in routes)}</nav>'
-
-    if not all(hasattr(st_module, name) for name in ("container","columns","button","session_state","query_params")):
-        st_module.markdown(nav_html(DESKTOP_ROUTES,"aa-desktop-nav"),unsafe_allow_html=True)
-        st_module.markdown(nav_html(MOBILE_ROUTES,"aa-mobile-nav"),unsafe_allow_html=True)
+    if not all(hasattr(st_module, name) for name in ("container", "columns", "button", "session_state", "query_params")):
+        st_module.markdown(menu_html("aa-desktop-nav"), unsafe_allow_html=True)
+        st_module.markdown(menu_html("aa-mobile-nav"), unsafe_allow_html=True)
         return current
 
-    # Native callbacks retain the authenticated session and apply the same
-    # explicit navigation event on desktop and mobile, before the script reruns.
-    with st_module.container(key="aa_desktop_nav_native"):
-        for col,item in zip(st_module.columns(len(DESKTOP_ROUTES),gap="small"),DESKTOP_ROUTES):
-            with col:
-                st_module.button(item.label,key="aa_desktop_nav_"+item.slug,width="stretch",
-                    type="primary" if item.slug==current else "secondary",
-                    on_click=_navigate,args=(_LEGACY_TARGETS[item.slug],))
+    for surface in ("desktop", "mobile"):
+        with st_module.container(key=f"aa_{surface}_nav_native"):
+            for col, item in zip(st_module.columns(len(MAIN_ROUTES), gap="small"), MAIN_ROUTES):
+                with col:
+                    label = f"{item.icon}\n{item.label}" if surface == "mobile" else item.label
+                    st_module.button(
+                        label, key=f"aa_{surface}_nav_{item.slug}", width="stretch",
+                        type="primary" if item.slug == area else "secondary",
+                        on_click=navigate_to, args=(st_module, item.target),
+                    )
 
-    with st_module.container(key="aa_mobile_nav_native"):
-        cols=st_module.columns(len(MOBILE_ROUTES), gap="small")
-        for col,item in zip(cols,MOBILE_ROUTES):
-            with col:
-                label=f'{_NAV_ICONS.get(item.slug, "•")}\n{item.label}'
-                if item.slug == "more":
-                    if st_module.button(label, key="aa_mobile_nav_more", width='stretch'):
-                        st_module.session_state["aa_mobile_more_open"] = not bool(st_module.session_state.get("aa_mobile_more_open"))
-                        st_module.rerun()
-                else:
-                    if item.slug == "findings":
-                        def _open_findings():
-                            st_module.session_state["_open_findings_from_nav"] = True
-                            _navigate("autonomy")
-                        action, arguments = _open_findings, ()
-                    else:
-                        action, arguments = _navigate, (_LEGACY_TARGETS[item.slug],)
-                    st_module.button(label, key=f"aa_mobile_nav_{item.slug}", width='stretch',
-                                     on_click=action, args=arguments)
-
-    if st_module.session_state.get("aa_mobile_more_open"):
-        with st_module.container(key="aa_mobile_more_native"):
-            st_module.markdown("**Flere områder**")
-            extra_cols=st_module.columns(2, gap="small")
-            for idx,item in enumerate(MORE_ROUTES):
-                with extra_cols[idx % 2]:
-                    st_module.button(item.label, key=f"aa_mobile_more_{item.slug}", width='stretch',
-                                     on_click=_navigate, args=(_LEGACY_TARGETS[item.slug],))
-            if st_module.button("Lukk", key="aa_mobile_more_close", width='stretch'):
-                st_module.session_state["aa_mobile_more_open"] = False
-                st_module.rerun()
+    # Contextual shortcuts are shared by desktop and mobile. Only the
+    # selected destination is rendered, including expensive admin views.
+    is_admin = bool((status or {}).get("is_admin"))
+    shortcuts = [item for item in AREA_ROUTES.get(area, ()) if item.slug != "database" or is_admin]
+    if shortcuts:
+        with st_module.container(key="aa_area_nav"):
+            for offset in range(0, len(shortcuts), 3):
+                row = shortcuts[offset:offset + 3]
+                for col, item in zip(st_module.columns(3, gap="small"), row):
+                    with col:
+                        st_module.button(
+                            item.label, key=f"aa_area_nav_{item.slug}", width="stretch",
+                            on_click=navigate_to, args=(st_module, item.target),
+                        )
+    if area == "market" and hasattr(st_module, "expander"):
+        with st_module.expander("Avansert", expanded=False):
+            for item in ADVANCED_ROUTES:
+                st_module.button(
+                    item.label, key=f"aa_advanced_nav_{item.slug}", width="stretch",
+                    on_click=navigate_to, args=(st_module, item.target),
+                )
     return current

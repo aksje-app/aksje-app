@@ -13,7 +13,7 @@ def test_report_click_after_advanced_dashboard(app_server,menu):
         page.goto(app_server+'/?aa_nav=dashboard')
         page.get_by_text('Avansert',exact=True).click()
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
-        if menu=='sidebar':page.locator('[data-testid="stSidebar"]').get_by_role('button',name='📚 Rapporter',exact=True).click()
+        if menu=='sidebar':page.locator('[data-testid="stSidebar"]').get_by_role('button',name='▤ Rapporter',exact=True).click()
         else:page.locator('.st-key-aa_desktop_nav_reports').get_by_role('button').click()
         page.get_by_role('heading').filter(has_text='Rapportsenter').first.wait_for(timeout=20000)
         assert not page.locator('[data-testid="stException"]').count()
@@ -36,9 +36,14 @@ def test_menu_destination_is_independent_of_home_market_provider(app_server,rout
 
 @pytest.mark.parametrize('width',[390,1440])
 def test_main_menus_open_their_content_with_one_click(app_server,width):
-    from playwright.sync_api import sync_playwright
-    routes=[('reports','Rapportsenter'),('autonomy','Autonomi'),('portfolio','Autonomi'),
-            ('market','Marked'),('quality','Marked'),('superfund','Superfond'),('operations','Driftssenter'),('overview','God')]
+    from playwright.sync_api import expect, sync_playwright
+    routes = [
+        ("main", "reports", "Rapportsenter"), ("main", "portfolio", "Autonomi"),
+        ("area", "superfund", "Superfond"), ("main", "market", "Marked"),
+        ("area", "quality", "Marked"), ("area", "findings", "Hva viser aksjetestene"),
+        ("main", "operations", "Driftssenter"), ("area", "database", "Databasevedlikehold 3.0"),
+        ("area", "settings", "System"), ("main", "overview", "God"),
+    ]
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.getenv('BROWSER_EXECUTABLE') or None)
         page=browser.new_page(viewport={'width':width,'height':950})
@@ -57,15 +62,18 @@ def test_main_menus_open_their_content_with_one_click(app_server,width):
             assert len(finished)>before,'Menu click did not finish a render'
         page.goto(app_server+'/?aa_nav=dashboard')
         page.get_by_role('heading').filter(has_text='God').first.wait_for(timeout=20000)
-        for slug,heading in routes:
-            started=time.monotonic()
-            if width>760:
-                click_and_wait(page.locator('.st-key-aa_desktop_nav_'+slug).get_by_role('button'))
-            elif slug in {'reports','autonomy','market','operations'}:
-                click_and_wait(page.locator('.st-key-aa_mobile_nav_more').get_by_role('button'))
-                click_and_wait(page.locator('.st-key-aa_mobile_more_'+slug).get_by_role('button'))
-            else:
-                click_and_wait(page.locator('.st-key-aa_mobile_nav_'+slug).get_by_role('button'))
+        surface = "desktop" if width > 760 else "mobile"
+        nav = page.locator(f".st-key-aa_{surface}_nav_native")
+        expect(nav.locator("button")).to_have_count(5, timeout=20000)
+        expect(nav).to_be_visible(timeout=20000)
+        if surface == "mobile":
+            for button in nav.get_by_role("button").all():
+                box = button.bounding_box()
+                assert box and 0 <= box["x"] and box["x"] + box["width"] <= width
+        for placement, slug, heading in routes:
+            started = time.monotonic()
+            prefix = surface if placement == "main" else "area"
+            click_and_wait(page.locator(f".st-key-aa_{prefix}_nav_{slug}").get_by_role("button"))
             page.get_by_role('heading').filter(has_text=heading).first.wait_for(timeout=20000)
             page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=20000)
             assert not page.locator('[data-testid="stException"]').count(),slug

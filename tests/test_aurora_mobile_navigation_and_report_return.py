@@ -14,28 +14,14 @@ class _MarkdownRecorder:
         self.blocks.append(value)
 
 
-def test_mobile_shell_has_one_primary_rail_and_complete_more_menu():
+def test_mobile_shell_has_one_primary_rail_and_the_same_areas_as_desktop():
     st = _MarkdownRecorder()
-
     shell.render_shell(st, "overview", {})
 
     markup = "\n".join(st.blocks)
     assert markup.count('class="aa-mobile-nav"') == 1
-    assert "Mer" in markup
-    source = Path("ui_library/shell.py").read_text(encoding="utf-8")
-    assert 'key="aa_mobile_more_native"' in source
-    assert "MORE_ROUTES" in source
-    for label in (
-        "Autonomi",
-        "Rapporter",
-        "Jobber/planlegger",
-        "Godkjenninger",
-        "Paper Trading",
-        "Valuta",
-        "Drift",
-        "Innstillinger",
-    ):
-        assert label in source
+    for label in ("Start", "Marked", "Porteføljer", "Rapporter", "Drift"):
+        assert markup.count(f">{label}</a>") == 2
 
 
 def test_aurora_mobile_css_hides_legacy_sidebar_and_keeps_nav_clickable():
