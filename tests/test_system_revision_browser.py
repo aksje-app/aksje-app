@@ -112,7 +112,7 @@ def test_autonomy_workspace_rendering(app_server,width,slug,label):
         if slug == 'learning_portfolio':
             page.get_by_role('heading', name='Learning 2.0', exact=True).wait_for()
             page.get_by_role('button', name='Bestill manuell evaluering').wait_for()
-            panel = page.locator('[data-testid="stExpander"]').filter(has_text='Minste investeringsscore · IKKE TESTET')
+            panel = page.locator('[data-testid="stExpander"]').filter(has=page.locator('summary').filter(has_text='Parameterdetaljer'))
             panel.locator('summary').click()
             page.get_by_text('Produksjonsverdi 73.0', exact=False).wait_for()
             assert panel.bounding_box()['width'] <= width
