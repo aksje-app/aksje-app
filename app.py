@@ -39,7 +39,7 @@ from finansavisen_bjellesau_ui import render_finansavisen_bjellesau_panel
 from folketrygdfondet_ui import render_folketrygdfondet_panel
 from cron_control import cron_status_text, pause_until, clear_pause, activate_full_stop, deactivate_full_stop
 from auth import require_login, render_user_admin
-from ui_sidebar_stable import render_stable_sidebar_v18641
+from ui_sidebar_stable import MARKET_CATEGORY_STYLE, render_stable_sidebar_v18641
 from settings_store import load_settings, save_settings, reset_settings
 from local_time import (
     AUTO_TIMEZONE, DEFAULT_TIMEZONE, SUPPORTED_TIMEZONES, TIMEZONE_LABELS,
@@ -58,6 +58,17 @@ from daily_user_experience import (
 )
 from alert_state import reset_alert_state
 from pages.overview import build_overview_page
+from pages.long_engine import LONG_ENGINE_REPORT_STYLE
+from pages.paper_trading import (
+    PAPER_BUY_RULE_STYLE,
+    PAPER_POSITION_CARD_STYLE,
+)
+from ui.live_market_banner import (
+    BANNER_DETAIL_HEADER_STYLE,
+    BANNER_DETAIL_LAYOUT_STYLE,
+    SPECIAL_WATCH_BANNER_STYLE,
+    special_watch_animation,
+)
 from ui.candidate_cards import build_candidate_card
 from ui.global_styles import (
     inject_control_summary_styles,
@@ -78,6 +89,8 @@ from ui.layout_styles import (
     inject_metric_card_styles,
 )
 from ui.shell_styles import (
+    GLOBAL_UPDATE_ACTION_STYLE,
+    PUSHOVER_TEST_PANEL_STYLE,
     inject_late_shell_styles,
     inject_mobile_drawer_styles,
 )
@@ -666,61 +679,7 @@ def render_global_update_action_panel_v1863g() -> None:
     """Stable full-width Global update action, outside the clipped top control columns."""
     icon, state_txt = _global_update_state_text_v1862()
     st.markdown(
-        f"""
-        <style>
-        html body .stApp .v1863g-global-action-card {{
-            display:block !important;
-            clear:both !important;
-            width:100% !important;
-            max-width:100% !important;
-            margin:.42rem 0 .58rem 0 !important;
-            padding:.72rem .88rem !important;
-            border:1px solid rgba(125,211,252,.46) !important;
-            border-left:5px solid #38d5ff !important;
-            border-radius:12px !important;
-            background:linear-gradient(180deg,rgba(8,47,73,.74),rgba(8,20,42,.72)) !important;
-            color:#e0f2fe !important;
-            overflow:visible !important;
-        }}
-        html body .stApp .v1863g-global-action-title {{
-            color:#f8fafc !important;
-            -webkit-text-fill-color:#f8fafc !important;
-            font-size:1rem !important;
-            font-weight:1000 !important;
-            line-height:1.18 !important;
-            margin-bottom:.20rem !important;
-        }}
-        html body .stApp .v1863g-global-action-sub {{
-            color:#cbd5e1 !important;
-            -webkit-text-fill-color:#cbd5e1 !important;
-            font-size:.84rem !important;
-            font-weight:820 !important;
-            line-height:1.28 !important;
-        }}
-        html body .stApp div[data-testid="stForm"]:has(button[kind="primary"]) {{
-            clear:both !important;
-            width:100% !important;
-            max-width:100% !important;
-            overflow:visible !important;
-            margin:.20rem 0 .72rem 0 !important;
-        }}
-        html body .stApp div[data-testid="stFormSubmitButton"] > button[kind="primary"] {{
-            min-height:34px !important;
-            width:auto !important;
-            max-width:280px !important;
-            border-radius:8px !important;
-            font-size:.86rem !important;
-            font-weight:900 !important;
-            white-space:nowrap !important;
-            padding:.38rem .85rem !important;
-        }}
-        @media (max-width:900px) {{
-            html body .stApp .v1863g-global-action-card {{
-                padding:.68rem .78rem !important;
-                margin:.36rem 0 .48rem 0 !important;
-            }}
-        }}
-        </style>
+        f"""{GLOBAL_UPDATE_ACTION_STYLE}
         <div class='v1863g-global-action-card'>
             <div class='v1863g-global-action-title'>{icon} Global oppdatering</div>
             <div class='v1863g-global-action-sub'>
@@ -742,6 +701,7 @@ def render_global_update_action_panel_v1863g() -> None:
 
 
 _PANEL_OPTIONS_V18531 = ["USA", "Norge", "Sverige", "Norden", "Aktivt univers", "Top Picks", "Long Engine", "IPO", "Paper Trading og kontroll"]
+
 
 
 def _on_active_panel_change_v18531():
@@ -1689,28 +1649,7 @@ def render_market_category_selector():
     Returnerer gammel intern mode slik resten av appen fortsatt fungerer.
     """
     st.sidebar.markdown(
-        """
-        <style>
-        .market-category-card {
-            background: rgba(15,23,42,0.72);
-            border: 1px solid rgba(148,163,184,0.22);
-            border-radius: 12px;
-            padding: 9px 10px;
-            margin: 8px 0 10px 0;
-        }
-        .market-category-title {
-            color: #f8fafc;
-            font-weight: 950;
-            font-size: 0.88rem;
-            margin-bottom: 3px;
-        }
-        .market-category-sub {
-            color: #94a3b8;
-            font-weight: 650;
-            font-size: 0.70rem;
-            line-height: 1.2;
-        }
-        </style>
+        MARKET_CATEGORY_STYLE + """
         <div class="market-category-card">
             <div class="market-category-title">◎ Markedskategori</div>
             <div class="market-category-sub">Velg hvilket univers appen skal analysere.</div>
@@ -1749,6 +1688,8 @@ CHART_CONFIG = {
     "doubleClick": "reset",
     "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"],
 }
+
+
 
 def render_interactive_chart(fig, *args, **kwargs):
     """
@@ -2565,79 +2506,6 @@ def _banner_selected_from_query_v18610(cards: list[dict], banner_items=None) -> 
     st.session_state.pop("analysis_pipeline_active_stage_v1863bz", None)
 
 
-def _banner_detail_layout_css_v18614() -> str:
-    return """
-    <style>
-    .banner-decision-grid {
-        display: grid !important;
-        grid-template-columns: repeat(6, minmax(132px, 1fr)) !important;
-        gap: 8px !important;
-        width: 100% !important;
-        margin: 8px 0 10px 0 !important;
-        align-items: stretch !important;
-    }
-    .banner-decision-card {
-        border: 1px solid rgba(96,165,250,.38) !important;
-        background: rgba(15,23,42,.78) !important;
-        border-radius: 7px !important;
-        padding: 8px 10px !important;
-        min-height: 62px !important;
-        min-width: 0 !important;
-    }
-    .banner-decision-label {
-        color: #93c5fd !important;
-        font-size: .66rem !important;
-        font-weight: 900 !important;
-        text-transform: uppercase !important;
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
-    }
-    .banner-decision-value {
-        color: #f8fafc !important;
-        font-size: 1rem !important;
-        font-weight: 950 !important;
-        margin-top: 2px !important;
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
-    }
-    .banner-decision-sub {
-        color: #cbd5e1 !important;
-        font-size: .70rem !important;
-        font-weight: 800 !important;
-        margin-top: 2px !important;
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
-    }
-    .follow-banner-title {
-        color: #dbeafe !important;
-        font-size: .78rem !important;
-        font-weight: 950 !important;
-        margin: .28rem 0 .16rem 0 !important;
-    }
-    .ticker-tape-wrap.follow-up {
-        min-height: 78px !important;
-        margin-top: .20rem !important;
-        margin-bottom: .55rem !important;
-        background: #f8fafc !important;
-    }
-    .ticker-tape-wrap.follow-up .ticker-tape-track {
-        animation: none !important;
-        width: 100% !important;
-        flex-wrap: nowrap !important;
-        overflow-x: auto !important;
-    }
-    @media (max-width: 1200px) {
-        .banner-decision-grid { grid-template-columns: repeat(3, minmax(132px, 1fr)) !important; }
-    }
-    @media (max-width: 720px) {
-        .banner-decision-grid { grid-template-columns: repeat(2, minmax(120px, 1fr)) !important; }
-    }
-    </style>
-    """
-
 
 def _banner_fallback_cards_v18614(banner_items) -> list[dict]:
     banner_items = list(banner_items or [])[:80]
@@ -2707,7 +2575,7 @@ def _banner_daily_summary_v18612(hist) -> dict:
 
 
 def _banner_decision_cards_v18612(ticker: str, summary: dict, daily: dict, config: dict) -> None:
-    st.markdown(_banner_detail_layout_css_v18614(), unsafe_allow_html=True)
+    st.markdown(BANNER_DETAIL_LAYOUT_STYLE, unsafe_allow_html=True)
     individual = dict((config or {}).get("individual") or {})
     current = dict(individual.get(str(ticker or "").upper()) or {})
     last = float((daily or {}).get("last") or summary.get("siste") or 0.0)
@@ -2764,36 +2632,7 @@ def _render_banner_detail_ticker_header_v18623(ticker: str, market: str, label: 
     market_txt = html.escape(str(market or "-"))
     label_txt = html.escape(str(label or ticker or ""))
     st.markdown(
-        """
-        <style>
-        .banner-detail-ticker-card-v18623 {
-            border: 1px solid rgba(96,165,250,.40);
-            background: rgba(15,23,42,.82);
-            border-radius: 8px;
-            padding: 10px 12px;
-            margin: 8px 0 8px 0;
-        }
-        .banner-detail-ticker-card-v18623 .ticker-name {
-            font-size: 1.38rem;
-            font-weight: 950;
-            line-height: 1.05;
-            margin-bottom: 3px;
-        }
-        .banner-detail-ticker-card-v18623.status-green .ticker-name { color: #22c55e; }
-        .banner-detail-ticker-card-v18623.status-yellow .ticker-name { color: #facc15; }
-        .banner-detail-ticker-card-v18623.status-red .ticker-name { color: #ef4444; }
-        .banner-detail-ticker-card-v18623 .ticker-sub {
-            color: #cbd5e1;
-            font-weight: 850;
-            font-size: .82rem;
-        }
-        .banner-detail-ticker-card-v18623 .ticker-status {
-            color: #e0f2fe;
-            font-weight: 900;
-            font-size: .78rem;
-            margin-top: 5px;
-        }
-        </style>
+        BANNER_DETAIL_HEADER_STYLE + """
         """
         f"<div class='banner-detail-ticker-card-v18623 status-{css}'>"
         f"<div class='ticker-name'>{ticker_txt}</div>"
@@ -2802,6 +2641,7 @@ def _render_banner_detail_ticker_header_v18623(ticker: str, market: str, label: 
         "</div>",
         unsafe_allow_html=True,
     )
+
 
 
 def _render_banner_ticker_detail_v18610(ticker: str, market: str = "", label: str = "") -> None:
@@ -3038,117 +2878,6 @@ def _render_special_watch_admin_v18618() -> None:
                 st.rerun()
 
 
-def _special_watch_banner_css_v19220_rc9() -> str:
-    """Self-contained CSS for the special-watch banner.
-
-    RC8 accidentally reused the main banner's ``ticker-tape-*`` classes.  When
-    the main banner was disabled, those styles were never injected and the
-    special cards collapsed into a tall, mostly empty document area.  RC9 owns
-    every class it renders, so all four main/special on-off combinations are
-    independent.
-    """
-    return """
-    <style>
-    .special-watch-surface-v19220rc9 {
-        display:block; width:100%; max-width:100%; height:auto; min-height:0;
-        margin:.18rem 0 .52rem 0; padding:0; overflow:visible; clear:both;
-    }
-    .special-watch-title-v19220rc9 {
-        display:block; margin:0 0 .28rem 0; padding:0; font-size:.82rem;
-        line-height:1.25; font-weight:900; color:#dbeafe;
-    }
-    .special-watch-empty-v19220rc9 {
-        display:block; min-height:0; margin:0; padding:.62rem .72rem;
-        border:1px solid rgba(148,163,184,.28); border-radius:10px;
-        background:rgba(15,23,42,.56); color:#cbd5e1; line-height:1.4;
-    }
-    .special-watch-wrap-v19220rc9 {
-        display:block; width:100%; max-width:100%; height:auto; min-height:76px;
-        overflow:hidden; margin:0; padding:0; border-radius:12px;
-        border:1px solid rgba(56,189,248,.28); background:#f8fafc;
-        box-shadow:inset 0 0 0 1px rgba(15,23,42,.03);
-        contain:layout paint;
-    }
-    .special-watch-track-v19220rc9 {
-        display:flex; flex-flow:row nowrap; align-items:stretch; width:max-content;
-        min-width:max-content; max-width:none; gap:10px; white-space:nowrap;
-        padding:6px 8px; margin:0;
-    }
-    .special-watch-wrap-v19220rc9:hover .special-watch-track-v19220rc9 {
-        animation-play-state:paused !important;
-    }
-    .special-watch-item-v19220rc9 {
-        display:inline-grid; flex:0 0 auto;
-        grid-template-columns:22px minmax(112px,140px) minmax(78px,96px);
-        align-items:center; gap:8px; width:auto; min-width:244px; max-width:292px;
-        height:62px; min-height:62px; margin:0; padding:6px 9px;
-        box-sizing:border-box; overflow:hidden; border-radius:9px;
-        background:#fff; border:1px solid rgba(15,23,42,.10);
-        color:inherit; text-decoration:none;
-    }
-    .special-watch-item-v19220rc9:hover {
-        background:#eef6ff; border-color:rgba(37,99,235,.24);
-    }
-    .special-watch-info-v19220rc9 {
-        display:flex; min-width:0; min-height:48px; flex-direction:column;
-        justify-content:center; line-height:1.12; overflow:hidden;
-    }
-    .special-watch-market-v19220rc9 {
-        font-size:.56rem; font-weight:800; letter-spacing:.04em;
-        text-transform:uppercase; color:#64748b; margin-bottom:2px;
-        overflow:hidden; text-overflow:ellipsis;
-    }
-    .special-watch-name-v19220rc9 {
-        font-size:.82rem; font-weight:900; color:#2563eb; margin-bottom:3px;
-        overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-    }
-    .special-watch-price-v19220rc9 {
-        font-size:.88rem; font-weight:900; color:#1f2937; line-height:1.15;
-    }
-    .special-watch-change-v19220rc9 {
-        display:block; min-height:14px; margin-top:2px; font-size:.72rem;
-        font-weight:950; line-height:1.2; white-space:nowrap;
-    }
-    .special-watch-change-v19220rc9.pos { color:#059669; }
-    .special-watch-change-v19220rc9.neg { color:#dc2626; }
-    .special-watch-spark-v19220rc9 {
-        display:flex; min-width:0; align-items:center; justify-content:flex-end;
-        overflow:hidden;
-    }
-    .special-watch-spark-v19220rc9 svg {
-        display:block; width:92px; max-width:100%; height:24px;
-    }
-    .special-watch-surface-v19220rc9 .ticker-alert-marker {
-        width:22px; height:22px; border-radius:999px; display:inline-flex;
-        align-items:center; justify-content:center; font-size:.92rem;
-        font-weight:950; line-height:1; color:#0f172a;
-        border:1.5px solid rgba(15,23,42,.34);
-        box-shadow:0 1px 3px rgba(15,23,42,.22);
-    }
-    .special-watch-surface-v19220rc9 .ticker-alert-marker.green { background:#22c55e; }
-    .special-watch-surface-v19220rc9 .ticker-alert-marker.yellow { background:#facc15; }
-    .special-watch-surface-v19220rc9 .ticker-alert-marker.red { background:#ef4444; color:#fff; }
-    .special-watch-surface-v19220rc9 .ticker-alert-marker.green span { display:none; }
-    .special-watch-surface-v19220rc9 .ticker-alert-marker.green:after {
-        content:""; width:5px; height:5px; border-radius:999px; background:#052e16;
-    }
-    @media(max-width:700px) {
-        .special-watch-surface-v19220rc9 { margin:.12rem 0 .42rem 0; }
-        .special-watch-wrap-v19220rc9 { min-height:68px; border-radius:9px; }
-        .special-watch-track-v19220rc9 { gap:7px; padding:5px 6px; }
-        .special-watch-item-v19220rc9 {
-            grid-template-columns:20px minmax(104px,126px) minmax(64px,78px);
-            min-width:218px; max-width:244px; height:56px; min-height:56px;
-            gap:6px; padding:5px 7px;
-        }
-        .special-watch-name-v19220rc9 { font-size:.78rem; }
-        .special-watch-price-v19220rc9 { font-size:.82rem; }
-        .special-watch-change-v19220rc9 { font-size:.68rem; }
-        .special-watch-spark-v19220rc9 svg { width:76px; height:22px; }
-    }
-    </style>
-    """
-
 
 def _banner_detail_href_v19220_rc9(ticker: object, market: object = "") -> str:
     """Open banner detail without discarding the active workspace route."""
@@ -3181,7 +2910,7 @@ def _render_special_banner_watch_v18612(banner_cards: list[dict], config: dict) 
             watched.append((ticker_key, card, rules))
     if not watched:
         st.markdown(
-            _special_watch_banner_css_v19220_rc9()
+            SPECIAL_WATCH_BANNER_STYLE
             + "<section class='special-watch-surface-v19220rc9' data-banner='special-watch' style='display:block;width:100%;height:auto;max-height:118px;overflow:hidden'>"
             + "<div class='special-watch-title-v19220rc9'>Særskilt overvåking</div>"
             + "<div class='special-watch-empty-v19220rc9'>Ingen tickere ligger i særskilt overvåking. "
@@ -3199,26 +2928,7 @@ def _render_special_banner_watch_v18612(banner_cards: list[dict], config: dict) 
     scroll_speed = int(session_speed if session_speed is not None else settings.get("special_watch_scroll_speed_v18624", 50) or 50)
     scroll_speed = max(1, min(scroll_speed, 100))
 
-    if scroll_mode == "Stoppet":
-        speed_seconds = 0
-        animation_style = "animation:none!important;transform:translate3d(0,0,0)!important;"
-        keyframe_css = ""
-        mode_txt = "stoppet"
-    else:
-        speed_seconds = max(5, min(85, int(round(86 - (scroll_speed * 0.81)))))
-        keyframe_name = f"specialWatchTickerTapeScrollV19220RC9_{scroll_speed}"
-        keyframe_css = (
-            f"@keyframes {keyframe_name} {{ "
-            "0% { transform:translate3d(0,0,0); } "
-            "100% { transform:translate3d(-50%,0,0); } "
-            "}"
-        )
-        animation_style = (
-            f"animation:{keyframe_name} {speed_seconds}s linear infinite!important;"
-            "animation-play-state:running!important;transform:translate3d(0,0,0);"
-            "will-change:transform!important;"
-        )
-        mode_txt = f"egen fart {scroll_speed}/100"
+    speed_seconds, animation_style, keyframe_style, mode_txt = special_watch_animation(scroll_mode, scroll_speed)
 
     cards_html = []
     for ticker, card, _rules in watched[:24]:
@@ -3252,8 +2962,8 @@ def _render_special_banner_watch_v18612(banner_cards: list[dict], config: dict) 
     loop_cards = loop_cards[: max(12, len(cards_html))]
     loop_html = "".join(loop_cards)
     st.markdown(
-        _special_watch_banner_css_v19220_rc9()
-        + "<style>" + keyframe_css + "</style>"
+        SPECIAL_WATCH_BANNER_STYLE
+        + keyframe_style
         + "<section class='special-watch-surface-v19220rc9' data-banner='special-watch' style='display:block;width:100%;height:96px;max-height:96px;overflow:hidden'>"
         + "<div class='special-watch-title-v19220rc9'>Særskilt overvåking</div>"
         + "<div class='special-watch-wrap-v19220rc9' aria-label='Særskilt overvåking' style='display:block;width:100%;height:76px;max-height:76px;overflow:hidden'>"
@@ -3269,6 +2979,8 @@ def _render_special_banner_watch_v18612(banner_cards: list[dict], config: dict) 
         f"Særskilt overvåking: {len(watched)} kort · {speed_seconds}s · {mode_txt} · data ca. hver {refresh_minutes}. min ({refresh_txt}). "
         "Rullefart: høyere tall = raskere. Hovedbanner og særskilt banner er separate komponenter."
     )
+
+
 
 def _special_watch_ticker_items_v18623(settings: dict, config: dict) -> list[tuple]:
     individual = dict((config or {}).get("individual") or {})
@@ -5480,73 +5192,7 @@ def render_trading_rules_workspace():
 def _render_pushover_test_panel_v18595() -> None:
     """Desktop/mobile safe Pushover test panel placed high in Auto trading setup."""
     st.markdown(
-        """
-        <style>
-        html body .stApp .visual-truth-pushover-box-v18596 {
-            position:relative !important;
-            z-index:1 !important;
-            display:block !important;
-            clear:both !important;
-            margin:.72rem 0 .62rem 0 !important;
-        }
-        html body .stApp .pushover-button-anchor-v18596 {
-            display:block !important;
-            clear:both !important;
-            height:.10rem !important;
-            margin:0 !important;
-        }
-        html body .stApp .v18593-pushover-result {
-            display:block !important;
-            clear:both !important;
-            margin:.48rem 0 .86rem 0 !important;
-        }
-        html body .stApp .v1863d-pushover-layout-break {
-            display:block !important;
-            clear:both !important;
-            width:100% !important;
-            height:1.05rem !important;
-            margin:0 0 .35rem 0 !important;
-            border-bottom:1px solid rgba(125,211,252,.18) !important;
-        }
-        html body .stApp .v1863d-auto-form-start {
-            display:block !important;
-            clear:both !important;
-            width:100% !important;
-            height:.25rem !important;
-        }
-        html body .stApp .v1863e-pushover-action-card {
-            display:block !important;
-            clear:both !important;
-            width:100% !important;
-            max-width:100% !important;
-            margin:.52rem 0 .62rem 0 !important;
-            padding:.72rem .88rem !important;
-            border:1px solid rgba(125,211,252,.32) !important;
-            border-radius:12px !important;
-            background:rgba(8,20,42,.54) !important;
-            color:#e0f2fe !important;
-        }
-        html body .stApp .v1863e-pushover-action-card b {
-            color:#f8fafc !important;
-            -webkit-text-fill-color:#f8fafc !important;
-        }
-        html body .stApp div[data-testid="stRadio"],
-        html body .stApp div[data-testid="stForm"] {
-            clear:both !important;
-            width:100% !important;
-            max-width:100% !important;
-            overflow:visible !important;
-        }
-        @media (max-width:900px) {
-            html body .stApp .visual-truth-pushover-box-v18596 {
-                margin:.58rem 0 .54rem 0 !important;
-                padding:.74rem .82rem !important;
-            }
-            html body .stApp .v1863d-pushover-layout-break {
-                height:.80rem !important;
-            }
-        }
-        </style>
+        PUSHOVER_TEST_PANEL_STYLE + """
         """,
         unsafe_allow_html=True,
     )
@@ -5620,6 +5266,7 @@ def _render_pushover_test_panel_v18595() -> None:
                 st.success("Test sendt ✅")
             else:
                 st.error(f"Testvarsel feilet Feil {err}")
+
 
 
 def render_auto_trading_workspace():
@@ -6119,29 +5766,7 @@ def _render_paper_positions_cards_v1863ac(portfolio, latest_prices, position_row
         st.info("Ingen åpne paper trading-posisjoner.")
         return
     st.markdown(
-        """
-        <style>
-        .paper-position-card {
-            border:1px solid rgba(56,189,248,.30);
-            background:linear-gradient(180deg,rgba(15,23,42,.88),rgba(2,6,23,.78));
-            border-radius:10px;
-            padding:.62rem .72rem;
-            margin:.35rem 0;
-        }
-        .paper-position-card.gain { border-color:rgba(56,189,248,.62); box-shadow:0 0 0 1px rgba(56,189,248,.10) inset; }
-        .paper-position-card.loss { border-color:rgba(248,113,113,.62); box-shadow:0 0 0 1px rgba(248,113,113,.10) inset; }
-        .paper-position-main { display:flex;justify-content:space-between;gap:.65rem;flex-wrap:wrap;align-items:center; }
-        .paper-position-main b { color:#f8fafc;font-size:1rem; }
-        .paper-position-main span { color:#94a3b8;margin-left:.38rem;font-weight:850;font-size:.78rem; }
-        .paper-position-pnl { color:#e2e8f0;font-weight:950;font-size:1rem; }
-        .paper-position-card.gain .paper-position-pnl { color:#7dd3fc; }
-        .paper-position-card.loss .paper-position-pnl { color:#fda4af; }
-        .paper-position-pnl span { margin-left:.35rem;color:inherit;font-size:.88rem; }
-        .paper-position-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:.38rem;margin-top:.45rem;color:#cbd5e1;font-size:.82rem; }
-        .paper-position-grid b { color:#f8fafc; }
-        .paper-position-hint { color:#94a3b8;font-size:.74rem;margin-top:.32rem; }
-        </style>
-        """,
+        PAPER_POSITION_CARD_STYLE,
         unsafe_allow_html=True,
     )
     for row in rows:
@@ -6200,6 +5825,7 @@ def _render_paper_positions_cards_v1863ac(portfolio, latest_prices, position_row
                 on_click=_select_paper_position_for_trade_v1863by,
                 args=(str(row.get("ticker") or ""), float(row.get("last_price") or 0.0), float(row.get("units") or 0.0), "buy", str(row.get("type") or "Aksje")),
             )
+
 
 
 def _paper_hypothesis_matches_position_v18621(row: dict, positions: dict) -> bool:
@@ -6843,19 +6469,7 @@ def _render_paper_buy_decision_context_v18674a(portfolio: dict, rules: dict, *, 
         return "neutral"
 
     with st.expander(f"Blokkårsaker / kjøpskontroll – {summary}", expanded=False):
-        st.markdown("""
-        <style>
-        .paper-rule-mini{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:.35rem;margin:.25rem 0;}
-        .paper-rule-item{border:1px solid rgba(148,163,184,.22);border-radius:9px;padding:.42rem .55rem;background:rgba(15,23,42,.65);font-size:.78rem;}
-        .paper-rule-item b{color:#e2e8f0;}
-        .paper-rule-item span{display:inline-block;margin-top:.15rem;color:#94a3b8;font-size:.72rem;}
-        .paper-rule-badge{float:right;border-radius:999px;padding:.07rem .42rem;font-weight:900;font-size:.68rem;}
-        .paper-rule-badge.ok{background:rgba(34,197,94,.16);color:#86efac;border:1px solid rgba(34,197,94,.35);}
-        .paper-rule-badge.bad{background:rgba(239,68,68,.16);color:#fecaca;border:1px solid rgba(239,68,68,.35);}
-        .paper-rule-badge.warn{background:rgba(245,158,11,.16);color:#fde68a;border:1px solid rgba(245,158,11,.35);}
-        .paper-rule-badge.neutral{background:rgba(148,163,184,.14);color:#cbd5e1;border:1px solid rgba(148,163,184,.28);}
-        </style>
-        """, unsafe_allow_html=True)
+        st.markdown(PAPER_BUY_RULE_STYLE, unsafe_allow_html=True)
         html_rows = []
         for r in rows:
             status = str(r.get("Status") or "")
@@ -6880,6 +6494,7 @@ PAPER_TRADING_TAB_OPTIONS_V18674C = {
     "🧪 Hypoteser/Test": "hypoteser",
 }
 PAPER_TRADING_TAB_LABEL_BY_SLUG_V18674C = {v: k for k, v in PAPER_TRADING_TAB_OPTIONS_V18674C.items()}
+
 
 
 def _paper_trading_active_tab_v18674c() -> str:
@@ -8174,9 +7789,10 @@ def _long_engine_html_report_v18654(rows: list[dict], overlap: dict | None = Non
         )
     table = pd.DataFrame(_long_engine_display_rows_v18653(rows)).to_html(index=False, escape=True) if rows else "<p>Ingen resultater.</p>"
     return f"""<!doctype html><html><head><meta charset='utf-8'><title>Long Engine USA Alpha</title>
-<style>body{{font-family:Arial,sans-serif;margin:28px;color:#111827}}h1{{margin-bottom:0}}.meta{{color:#4b5563}}.card{{border:1px solid #d1d5db;border-radius:12px;padding:14px;margin:12px 0;page-break-inside:avoid}}table{{border-collapse:collapse;width:100%;font-size:12px}}td,th{{border:1px solid #d1d5db;padding:6px;text-align:left}}th{{background:#f3f4f6}}@media print{{button{{display:none}}}}</style></head>
+{LONG_ENGINE_REPORT_STYLE}</head>
 <body><h1>Long Engine USA Alpha</h1><p class='meta'>Generert {generated}. Overlap mot Top Picks: {overlap.get('overlap_pct',0)}%.</p>
 <h2>Kandidatforklaringer</h2>{''.join(cards)}<h2>Resultattabell</h2>{table}</body></html>"""
+
 
 
 def render_long_engine_control_center_v18653():

@@ -7,6 +7,239 @@ transition away from the legacy monolith.
 from __future__ import annotations
 from ui.legacy_context import bind_legacy_context
 
+BANNER_DETAIL_HEADER_STYLE = """
+        <style>
+        .banner-detail-ticker-card-v18623 {
+            border: 1px solid rgba(96,165,250,.40);
+            background: rgba(15,23,42,.82);
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin: 8px 0 8px 0;
+        }
+        .banner-detail-ticker-card-v18623 .ticker-name {
+            font-size: 1.38rem;
+            font-weight: 950;
+            line-height: 1.05;
+            margin-bottom: 3px;
+        }
+        .banner-detail-ticker-card-v18623.status-green .ticker-name { color: #22c55e; }
+        .banner-detail-ticker-card-v18623.status-yellow .ticker-name { color: #facc15; }
+        .banner-detail-ticker-card-v18623.status-red .ticker-name { color: #ef4444; }
+        .banner-detail-ticker-card-v18623 .ticker-sub {
+            color: #cbd5e1;
+            font-weight: 850;
+            font-size: .82rem;
+        }
+        .banner-detail-ticker-card-v18623 .ticker-status {
+            color: #e0f2fe;
+            font-weight: 900;
+            font-size: .78rem;
+            margin-top: 5px;
+        }
+        </style>"""
+
+
+BANNER_DETAIL_LAYOUT_STYLE = """
+    <style>
+    .banner-decision-grid {
+        display: grid !important;
+        grid-template-columns: repeat(6, minmax(132px, 1fr)) !important;
+        gap: 8px !important;
+        width: 100% !important;
+        margin: 8px 0 10px 0 !important;
+        align-items: stretch !important;
+    }
+    .banner-decision-card {
+        border: 1px solid rgba(96,165,250,.38) !important;
+        background: rgba(15,23,42,.78) !important;
+        border-radius: 7px !important;
+        padding: 8px 10px !important;
+        min-height: 62px !important;
+        min-width: 0 !important;
+    }
+    .banner-decision-label {
+        color: #93c5fd !important;
+        font-size: .66rem !important;
+        font-weight: 900 !important;
+        text-transform: uppercase !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+    }
+    .banner-decision-value {
+        color: #f8fafc !important;
+        font-size: 1rem !important;
+        font-weight: 950 !important;
+        margin-top: 2px !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+    }
+    .banner-decision-sub {
+        color: #cbd5e1 !important;
+        font-size: .70rem !important;
+        font-weight: 800 !important;
+        margin-top: 2px !important;
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+    }
+    .follow-banner-title {
+        color: #dbeafe !important;
+        font-size: .78rem !important;
+        font-weight: 950 !important;
+        margin: .28rem 0 .16rem 0 !important;
+    }
+    .ticker-tape-wrap.follow-up {
+        min-height: 78px !important;
+        margin-top: .20rem !important;
+        margin-bottom: .55rem !important;
+        background: #f8fafc !important;
+    }
+    .ticker-tape-wrap.follow-up .ticker-tape-track {
+        animation: none !important;
+        width: 100% !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+    }
+    @media (max-width: 1200px) {
+        .banner-decision-grid { grid-template-columns: repeat(3, minmax(132px, 1fr)) !important; }
+    }
+    @media (max-width: 720px) {
+        .banner-decision-grid { grid-template-columns: repeat(2, minmax(120px, 1fr)) !important; }
+    }
+    </style>
+    """
+
+
+SPECIAL_WATCH_BANNER_STYLE = """
+    <style>
+    .special-watch-surface-v19220rc9 {
+        display:block; width:100%; max-width:100%; height:auto; min-height:0;
+        margin:.18rem 0 .52rem 0; padding:0; overflow:visible; clear:both;
+    }
+    .special-watch-title-v19220rc9 {
+        display:block; margin:0 0 .28rem 0; padding:0; font-size:.82rem;
+        line-height:1.25; font-weight:900; color:#dbeafe;
+    }
+    .special-watch-empty-v19220rc9 {
+        display:block; min-height:0; margin:0; padding:.62rem .72rem;
+        border:1px solid rgba(148,163,184,.28); border-radius:10px;
+        background:rgba(15,23,42,.56); color:#cbd5e1; line-height:1.4;
+    }
+    .special-watch-wrap-v19220rc9 {
+        display:block; width:100%; max-width:100%; height:auto; min-height:76px;
+        overflow:hidden; margin:0; padding:0; border-radius:12px;
+        border:1px solid rgba(56,189,248,.28); background:#f8fafc;
+        box-shadow:inset 0 0 0 1px rgba(15,23,42,.03);
+        contain:layout paint;
+    }
+    .special-watch-track-v19220rc9 {
+        display:flex; flex-flow:row nowrap; align-items:stretch; width:max-content;
+        min-width:max-content; max-width:none; gap:10px; white-space:nowrap;
+        padding:6px 8px; margin:0;
+    }
+    .special-watch-wrap-v19220rc9:hover .special-watch-track-v19220rc9 {
+        animation-play-state:paused !important;
+    }
+    .special-watch-item-v19220rc9 {
+        display:inline-grid; flex:0 0 auto;
+        grid-template-columns:22px minmax(112px,140px) minmax(78px,96px);
+        align-items:center; gap:8px; width:auto; min-width:244px; max-width:292px;
+        height:62px; min-height:62px; margin:0; padding:6px 9px;
+        box-sizing:border-box; overflow:hidden; border-radius:9px;
+        background:#fff; border:1px solid rgba(15,23,42,.10);
+        color:inherit; text-decoration:none;
+    }
+    .special-watch-item-v19220rc9:hover {
+        background:#eef6ff; border-color:rgba(37,99,235,.24);
+    }
+    .special-watch-info-v19220rc9 {
+        display:flex; min-width:0; min-height:48px; flex-direction:column;
+        justify-content:center; line-height:1.12; overflow:hidden;
+    }
+    .special-watch-market-v19220rc9 {
+        font-size:.56rem; font-weight:800; letter-spacing:.04em;
+        text-transform:uppercase; color:#64748b; margin-bottom:2px;
+        overflow:hidden; text-overflow:ellipsis;
+    }
+    .special-watch-name-v19220rc9 {
+        font-size:.82rem; font-weight:900; color:#2563eb; margin-bottom:3px;
+        overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    }
+    .special-watch-price-v19220rc9 {
+        font-size:.88rem; font-weight:900; color:#1f2937; line-height:1.15;
+    }
+    .special-watch-change-v19220rc9 {
+        display:block; min-height:14px; margin-top:2px; font-size:.72rem;
+        font-weight:950; line-height:1.2; white-space:nowrap;
+    }
+    .special-watch-change-v19220rc9.pos { color:#059669; }
+    .special-watch-change-v19220rc9.neg { color:#dc2626; }
+    .special-watch-spark-v19220rc9 {
+        display:flex; min-width:0; align-items:center; justify-content:flex-end;
+        overflow:hidden;
+    }
+    .special-watch-spark-v19220rc9 svg {
+        display:block; width:92px; max-width:100%; height:24px;
+    }
+    .special-watch-surface-v19220rc9 .ticker-alert-marker {
+        width:22px; height:22px; border-radius:999px; display:inline-flex;
+        align-items:center; justify-content:center; font-size:.92rem;
+        font-weight:950; line-height:1; color:#0f172a;
+        border:1.5px solid rgba(15,23,42,.34);
+        box-shadow:0 1px 3px rgba(15,23,42,.22);
+    }
+    .special-watch-surface-v19220rc9 .ticker-alert-marker.green { background:#22c55e; }
+    .special-watch-surface-v19220rc9 .ticker-alert-marker.yellow { background:#facc15; }
+    .special-watch-surface-v19220rc9 .ticker-alert-marker.red { background:#ef4444; color:#fff; }
+    .special-watch-surface-v19220rc9 .ticker-alert-marker.green span { display:none; }
+    .special-watch-surface-v19220rc9 .ticker-alert-marker.green:after {
+        content:""; width:5px; height:5px; border-radius:999px; background:#052e16;
+    }
+    @media(max-width:700px) {
+        .special-watch-surface-v19220rc9 { margin:.12rem 0 .42rem 0; }
+        .special-watch-wrap-v19220rc9 { min-height:68px; border-radius:9px; }
+        .special-watch-track-v19220rc9 { gap:7px; padding:5px 6px; }
+        .special-watch-item-v19220rc9 {
+            grid-template-columns:20px minmax(104px,126px) minmax(64px,78px);
+            min-width:218px; max-width:244px; height:56px; min-height:56px;
+            gap:6px; padding:5px 7px;
+        }
+        .special-watch-name-v19220rc9 { font-size:.78rem; }
+        .special-watch-price-v19220rc9 { font-size:.82rem; }
+        .special-watch-change-v19220rc9 { font-size:.68rem; }
+        .special-watch-spark-v19220rc9 svg { width:76px; height:22px; }
+    }
+    </style>
+    """
+
+
+def special_watch_animation(scroll_mode: str, scroll_speed: int) -> tuple[int, str, str, str]:
+    """Return the adjusted speed, animation styles and caption for the watch banner."""
+    if scroll_mode == "Stoppet":
+        speed_seconds = 0
+        animation_style = "animation:none!important;transform:translate3d(0,0,0)!important;"
+        keyframe_css = ""
+        mode_txt = "stoppet"
+    else:
+        speed_seconds = max(5, min(85, int(round(86 - (scroll_speed * 0.81)))))
+        keyframe_name = f"specialWatchTickerTapeScrollV19220RC9_{scroll_speed}"
+        keyframe_css = (
+            f"@keyframes {keyframe_name} {{ "
+            "0% { transform:translate3d(0,0,0); } "
+            "100% { transform:translate3d(-50%,0,0); } "
+            "}"
+        )
+        animation_style = (
+            f"animation:{keyframe_name} {speed_seconds}s linear infinite!important;"
+            "animation-play-state:running!important;transform:translate3d(0,0,0);"
+            "will-change:transform!important;"
+        )
+        mode_txt = f"egen fart {scroll_speed}/100"
+    return speed_seconds, animation_style, "<style>" + keyframe_css + "</style>", mode_txt
+
+
 _PRESERVE = {'render_live_market_banner'}
 
 def render_live_market_banner(_legacy_context):

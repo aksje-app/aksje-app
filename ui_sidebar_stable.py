@@ -27,6 +27,30 @@ LEGACY_ROUTE_ANCHORS_V19022 = (
 
 
 
+MARKET_CATEGORY_STYLE = """
+        <style>
+        .market-category-card {
+            background: rgba(15,23,42,0.72);
+            border: 1px solid rgba(148,163,184,0.22);
+            border-radius: 12px;
+            padding: 9px 10px;
+            margin: 8px 0 10px 0;
+        }
+        .market-category-title {
+            color: #f8fafc;
+            font-weight: 950;
+            font-size: 0.88rem;
+            margin-bottom: 3px;
+        }
+        .market-category-sub {
+            color: #94a3b8;
+            font-weight: 650;
+            font-size: 0.70rem;
+            line-height: 1.2;
+        }
+        </style>"""
+
+
 def _sidebar_nav_href_v18659(st, nav: str) -> str:
     """Real href fallback for desktop nav.
 

@@ -13,6 +13,7 @@ from market_universe import (
 from navigation_state import AUTONOMY_PANEL, pin_autonomy_workspace_route_v19220_rc11
 from autonomi_core.portfolio_decisions.decision_funnel import build_decision_funnel
 from market_intelligence import build_market_coverage_v19220_rc9
+from ui.live_market_banner import SPECIAL_WATCH_BANNER_STYLE
 
 
 class FakeStreamlit:
@@ -50,9 +51,9 @@ def test_report_action_route_pin_stays_on_reports_and_removes_tokens():
 
 def test_banner_components_are_independent_in_runtime_source():
     source = Path("app.py").read_text(encoding="utf-8")
-    start = source.index("def _special_watch_banner_css_v19220_rc9")
+    start = source.index("def _render_special_banner_watch_v18612")
     end = source.index("def _special_watch_ticker_items_v18623", start)
-    special = source[start:end]
+    special = SPECIAL_WATCH_BANNER_STYLE + source[start:end]
     assert "special-watch-surface-v19220rc9" in special
     assert "special-watch-item-v19220rc9" in special
     assert "ticker-tape-item'" not in special
