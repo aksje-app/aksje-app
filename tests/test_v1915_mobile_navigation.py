@@ -10,10 +10,11 @@ VERSION = (ROOT / "app_version.py").read_text(encoding="utf-8")
 
 def test_responsive_sidebar_replaces_main_document_mobile_drawer():
     config = (ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    styles = (ROOT / "ui" / "global_styles.py").read_text(encoding="utf-8")
     assert "Do not inject a second mobile/navigation DOM into the main page" in APP
-    assert '[data-testid="stSidebarNav"] { display:none !important; }' in APP
+    assert '[data-testid="stSidebarNav"] { display:none !important; }' in styles
     assert "showSidebarNavigation = false" in config
-    assert 'section[data-testid="stSidebar"]' in APP
+    assert 'section[data-testid="stSidebar"]' in styles
 
 
 def test_sidebar_navigation_contains_required_main_areas():
