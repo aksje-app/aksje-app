@@ -7,6 +7,46 @@ transition away from the legacy monolith.
 from __future__ import annotations
 from ui.legacy_context import bind_legacy_context
 
+PAPER_POSITION_CARD_STYLE = """
+        <style>
+        .paper-position-card {
+            border:1px solid rgba(56,189,248,.30);
+            background:linear-gradient(180deg,rgba(15,23,42,.88),rgba(2,6,23,.78));
+            border-radius:10px;
+            padding:.62rem .72rem;
+            margin:.35rem 0;
+        }
+        .paper-position-card.gain { border-color:rgba(56,189,248,.62); box-shadow:0 0 0 1px rgba(56,189,248,.10) inset; }
+        .paper-position-card.loss { border-color:rgba(248,113,113,.62); box-shadow:0 0 0 1px rgba(248,113,113,.10) inset; }
+        .paper-position-main { display:flex;justify-content:space-between;gap:.65rem;flex-wrap:wrap;align-items:center; }
+        .paper-position-main b { color:#f8fafc;font-size:1rem; }
+        .paper-position-main span { color:#94a3b8;margin-left:.38rem;font-weight:850;font-size:.78rem; }
+        .paper-position-pnl { color:#e2e8f0;font-weight:950;font-size:1rem; }
+        .paper-position-card.gain .paper-position-pnl { color:#7dd3fc; }
+        .paper-position-card.loss .paper-position-pnl { color:#fda4af; }
+        .paper-position-pnl span { margin-left:.35rem;color:inherit;font-size:.88rem; }
+        .paper-position-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:.38rem;margin-top:.45rem;color:#cbd5e1;font-size:.82rem; }
+        .paper-position-grid b { color:#f8fafc; }
+        .paper-position-hint { color:#94a3b8;font-size:.74rem;margin-top:.32rem; }
+        </style>
+        """
+
+
+PAPER_BUY_RULE_STYLE = """
+        <style>
+        .paper-rule-mini{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:.35rem;margin:.25rem 0;}
+        .paper-rule-item{border:1px solid rgba(148,163,184,.22);border-radius:9px;padding:.42rem .55rem;background:rgba(15,23,42,.65);font-size:.78rem;}
+        .paper-rule-item b{color:#e2e8f0;}
+        .paper-rule-item span{display:inline-block;margin-top:.15rem;color:#94a3b8;font-size:.72rem;}
+        .paper-rule-badge{float:right;border-radius:999px;padding:.07rem .42rem;font-weight:900;font-size:.68rem;}
+        .paper-rule-badge.ok{background:rgba(34,197,94,.16);color:#86efac;border:1px solid rgba(34,197,94,.35);}
+        .paper-rule-badge.bad{background:rgba(239,68,68,.16);color:#fecaca;border:1px solid rgba(239,68,68,.35);}
+        .paper-rule-badge.warn{background:rgba(245,158,11,.16);color:#fde68a;border:1px solid rgba(245,158,11,.35);}
+        .paper-rule-badge.neutral{background:rgba(148,163,184,.14);color:#cbd5e1;border:1px solid rgba(148,163,184,.28);}
+        </style>
+        """
+
+
 _PRESERVE = {'render_paper_trading_dashboard'}
 
 def render_paper_trading_dashboard(_legacy_context):

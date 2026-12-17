@@ -3,6 +3,132 @@
 import streamlit as st
 
 
+GLOBAL_UPDATE_ACTION_STYLE = """
+        <style>
+        html body .stApp .v1863g-global-action-card {
+            display:block !important;
+            clear:both !important;
+            width:100% !important;
+            max-width:100% !important;
+            margin:.42rem 0 .58rem 0 !important;
+            padding:.72rem .88rem !important;
+            border:1px solid rgba(125,211,252,.46) !important;
+            border-left:5px solid #38d5ff !important;
+            border-radius:12px !important;
+            background:linear-gradient(180deg,rgba(8,47,73,.74),rgba(8,20,42,.72)) !important;
+            color:#e0f2fe !important;
+            overflow:visible !important;
+        }
+        html body .stApp .v1863g-global-action-title {
+            color:#f8fafc !important;
+            -webkit-text-fill-color:#f8fafc !important;
+            font-size:1rem !important;
+            font-weight:1000 !important;
+            line-height:1.18 !important;
+            margin-bottom:.20rem !important;
+        }
+        html body .stApp .v1863g-global-action-sub {
+            color:#cbd5e1 !important;
+            -webkit-text-fill-color:#cbd5e1 !important;
+            font-size:.84rem !important;
+            font-weight:820 !important;
+            line-height:1.28 !important;
+        }
+        html body .stApp div[data-testid="stForm"]:has(button[kind="primary"]) {
+            clear:both !important;
+            width:100% !important;
+            max-width:100% !important;
+            overflow:visible !important;
+            margin:.20rem 0 .72rem 0 !important;
+        }
+        html body .stApp div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
+            min-height:34px !important;
+            width:auto !important;
+            max-width:280px !important;
+            border-radius:8px !important;
+            font-size:.86rem !important;
+            font-weight:900 !important;
+            white-space:nowrap !important;
+            padding:.38rem .85rem !important;
+        }
+        @media (max-width:900px) {
+            html body .stApp .v1863g-global-action-card {
+                padding:.68rem .78rem !important;
+                margin:.36rem 0 .48rem 0 !important;
+            }
+        }
+        </style>"""
+
+
+PUSHOVER_TEST_PANEL_STYLE = """
+        <style>
+        html body .stApp .visual-truth-pushover-box-v18596 {
+            position:relative !important;
+            z-index:1 !important;
+            display:block !important;
+            clear:both !important;
+            margin:.72rem 0 .62rem 0 !important;
+        }
+        html body .stApp .pushover-button-anchor-v18596 {
+            display:block !important;
+            clear:both !important;
+            height:.10rem !important;
+            margin:0 !important;
+        }
+        html body .stApp .v18593-pushover-result {
+            display:block !important;
+            clear:both !important;
+            margin:.48rem 0 .86rem 0 !important;
+        }
+        html body .stApp .v1863d-pushover-layout-break {
+            display:block !important;
+            clear:both !important;
+            width:100% !important;
+            height:1.05rem !important;
+            margin:0 0 .35rem 0 !important;
+            border-bottom:1px solid rgba(125,211,252,.18) !important;
+        }
+        html body .stApp .v1863d-auto-form-start {
+            display:block !important;
+            clear:both !important;
+            width:100% !important;
+            height:.25rem !important;
+        }
+        html body .stApp .v1863e-pushover-action-card {
+            display:block !important;
+            clear:both !important;
+            width:100% !important;
+            max-width:100% !important;
+            margin:.52rem 0 .62rem 0 !important;
+            padding:.72rem .88rem !important;
+            border:1px solid rgba(125,211,252,.32) !important;
+            border-radius:12px !important;
+            background:rgba(8,20,42,.54) !important;
+            color:#e0f2fe !important;
+        }
+        html body .stApp .v1863e-pushover-action-card b {
+            color:#f8fafc !important;
+            -webkit-text-fill-color:#f8fafc !important;
+        }
+        html body .stApp div[data-testid="stRadio"],
+        html body .stApp div[data-testid="stForm"] {
+            clear:both !important;
+            width:100% !important;
+            max-width:100% !important;
+            overflow:visible !important;
+        }
+        @media (max-width:900px) {
+            html body .stApp .visual-truth-pushover-box-v18596 {
+                margin:.58rem 0 .54rem 0 !important;
+                padding:.74rem .82rem !important;
+            }
+            html body .stApp .v1863d-pushover-layout-break {
+                height:.80rem !important;
+            }
+        }
+        </style>"""
+
+
 def inject_late_shell_styles() -> None:
     st.markdown("""
 <style>

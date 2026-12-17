@@ -8,6 +8,9 @@ from __future__ import annotations
 from ui_library.work_progress import work_status, job_bar
 from ui.legacy_context import bind_legacy_context
 
+LONG_ENGINE_REPORT_STYLE = """<style>body{font-family:Arial,sans-serif;margin:28px;color:#111827}h1{margin-bottom:0}.meta{color:#4b5563}.card{border:1px solid #d1d5db;border-radius:12px;padding:14px;margin:12px 0;page-break-inside:avoid}table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid #d1d5db;padding:6px;text-align:left}th{background:#f3f4f6}@media print{button{display:none}}</style>"""
+
+
 _PRESERVE = {'render_long_engine_control_center_v18653'}
 
 def render_long_engine_control_center_v18653(_legacy_context):
