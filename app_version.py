@@ -3,11 +3,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
-APP_VERSION = "v19.22.0-rc16.34s"
-APP_VERSION_NAME = "Learning 2.0 – Evidence, Performance & Database Optimization"
+APP_VERSION = "v19.22.0-rc16.34t"
+APP_VERSION_NAME = "AI Kandidattest og navigasjon"
 APP_BUILD_LABEL = APP_VERSION
 PREVIOUS_MINOR_APP_VERSION = "v18.8.9"
-PREVIOUS_APP_VERSION = "v19.22.0-rc16.34r"
+PREVIOUS_APP_VERSION = "v19.22.0-rc16.34s"
 
 # Independent compatibility contracts. These change only when their own
 # serialised or behavioural contract changes, not for every app release.
@@ -156,6 +156,7 @@ def validate_version_contract(value: dict[str, Any]) -> dict[str, Any]:
     return {"ok": not errors, "errors": errors, "schema_version": VERSION_CONTRACT_SCHEMA}
 
 CHANGELOG = [
+    "v19.22.0-rc16.34t: Egne moduler for AI Kandidattest, felles navigasjon og gjenoppretting av lagrede menyvalg.",
     "v19.22.0-rc16.34s: Learning 2.0 med kontrollsenter, isolert ukentlig arbeider, kvalifiserte sammenligninger i NOK og verifiserbart læringsarkiv.",
     "v19.22.0-rc16.34i: Rank og AI-score ved kjøp, eksplisitt beholdningsgrunnlag og separate vurderings-/stopptider. Hafnia shippingeksponering og tydelige stoppvarsler. Foreløpig læringsstatus, absolutte resultater og avgrenset offline kombinasjonstest uten produksjonsfullmakt. Eldre snapshot-oppslag henter ett element i PostgreSQL.",
     "v19.22.0-rc16.33o: Mobile Navigation Recovery. Fixes Aurora mobile Start/Portfolio/Market/Quality/Alerts/More route handoff so the selected route is queued before rerun, preventing the global rerun guard from restoring the previous page. Makes the Start-page Super Portfolio action open Super Portfolio directly even when Autonomy uses the simplified interface. No trading, ranking, risk or portfolio rules are changed.",
