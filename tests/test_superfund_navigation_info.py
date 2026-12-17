@@ -1,22 +1,27 @@
 """Execute actual router functions, fresh sessions and user-visible evidence."""
-import ast
-from pathlib import Path
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import navigation_state
 from navigation_state import *
 from quality_stability_contract import is_supported_deep_link_nav
 from superfund_presentation import decision_context, candidate_views, candidate_card, resolve_identity, investment_focus
 
 
 def router(st):
-    source=ast.parse(Path('app.py').read_text())
-    names={'_apply_nav_target_v18658','_apply_mobile_nav_query_v18646','_clear_control_center_nav_state_v18663'}
-    module=ast.Module(body=[n for n in source.body if isinstance(n,ast.FunctionDef) and n.name in names],type_ignores=[])
-    namespace={**globals(),'st':st,'_persist_ui_state_v18658':lambda **kw:None,
-               '_load_ui_state_v18658':lambda:{'nav':'dashboard'},
-               '_query_params_plain_v18646':lambda:dict(st.query_params)}
-    exec(compile(module,'app.py','exec'),namespace)
-    return namespace
+    def run(fn, *args):
+        with patch.object(navigation_state, "persist_ui_state"), patch.object(
+            navigation_state, "load_ui_state", return_value={"nav": "dashboard"},
+        ):
+            return fn(st, *args)
+
+    return {
+        "_apply_nav_target_v18658": lambda nav: run(navigation_state.apply_nav_target, nav),
+        "_apply_mobile_nav_query_v18646": lambda: run(navigation_state.restore_navigation),
+    }
 
 
 def test_superfund_refresh_restores_actual_router_before_start_fallback():
@@ -57,6 +62,57 @@ def test_all_visible_shell_links_are_supported_on_new_session():
     for routes in AREA_ROUTES.values():
         for item in routes:
             assert is_supported_deep_link_nav(item.target), item.slug
+
+
+def test_selected_report_surface_restores_from_user_navigation_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(navigation_state, "runtime_data_path", lambda *parts: tmp_path.joinpath(*parts))
+    signed_in = {"auth_user": {"username": "report-user"}}
+    old_session = SimpleNamespace(session_state=dict(signed_in), query_params={
+        "aa_nav": "autonomy", "aa_tab": "reports", "aa_subtab": "report_archive",
+    })
+    navigation_state.restore_navigation(old_session)
+    saved = navigation_state.load_ui_state(old_session)
+    assert saved["version"] == navigation_state.APP_VERSION
+    assert saved["nav"] == "autonomy"
+    assert saved["tab"] == "reports"
+    assert saved["subtab"] == "report_archive"
+
+    new_session = SimpleNamespace(session_state=dict(signed_in), query_params={})
+    navigation_state.restore_navigation(new_session)
+    assert new_session.session_state["autonomy_core_workspace_slug_v1882"] == "reports"
+    assert new_session.query_params["aa_subtab"] == "report_archive"
+    assert navigation_state.load_ui_state(new_session) == saved
+
+    another_user = SimpleNamespace(session_state={"auth_user": {"username": "another-user"}})
+    assert navigation_state.load_ui_state(another_user) == {}
+
+
+def test_navigation_storage_retries_and_logs_write_failure(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(navigation_state, "runtime_data_path", lambda *parts: tmp_path.joinpath(*parts))
+    st = SimpleNamespace(session_state={"auth_user": {"username": "report-user"}})
+    write = navigation_state.atomic_write_json
+
+    def unavailable(_path: Path, _payload):
+        raise PermissionError("test")
+
+    monkeypatch.setattr(navigation_state, "atomic_write_json", unavailable)
+    navigation_state.persist_ui_state(st, nav="analysis")
+    assert "Could not save navigation state (PermissionError)" in caplog.text
+    assert navigation_state.load_ui_state(st) == {}
+
+    monkeypatch.setattr(navigation_state, "atomic_write_json", write)
+    navigation_state.persist_ui_state(st, nav="analysis")
+    assert navigation_state.load_ui_state(st)["nav"] == "analysis"
+
+
+def test_mobile_navigation_link_preserves_client_timezone_and_drops_old_state():
+    st = SimpleNamespace(query_params={
+        "aa_subtab": "report_archive", "remember_token": "token", "client_tz": "Europe/Oslo",
+    })
+    href = navigation_state.mobile_nav_href(st, "top_picks")
+    assert parse_qs(urlsplit(href).query) == {
+        "client_tz": ["Europe/Oslo"], "mobile_nav": ["top_picks"],
+    }
 
 
 def test_orders_get_actual_returns_price_and_bounded_history_without_fabrication():

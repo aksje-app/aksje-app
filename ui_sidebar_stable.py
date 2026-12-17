@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from urllib.parse import urlencode
 
-from app_version import APP_VERSION
+from navigation_state import (
+    _plain_query_params,
+    apply_sidebar_navigation as _sidebar_nav_set_v18650,
+)
 
 # Compatibility anchors retained for older route-integrity checks while v19.0.22
 # renders navigation from daily_user_experience.py.
@@ -24,57 +27,6 @@ LEGACY_ROUTE_ANCHORS_V19022 = (
 
 
 
-def _sidebar_set_query_state_v18674c(st, nav: str, group: str = "", panel: str = "") -> None:
-    """Set refresh-safe URL state without exposing authentication tokens."""
-    try:
-        for sensitive_key in ("remember_token", "remember_bootstrap"):
-            if sensitive_key in st.query_params:
-                del st.query_params[sensitive_key]
-        st.query_params["aa_nav"] = str(nav or "")
-        if group:
-            st.query_params["aa_group"] = str(group)
-        elif "aa_group" in st.query_params:
-            del st.query_params["aa_group"]
-        if panel:
-            st.query_params["aa_panel"] = str(panel)
-        elif "aa_panel" in st.query_params:
-            del st.query_params["aa_panel"]
-        for k in ("aa_tab", "aa_subtab"):
-            if k in st.query_params:
-                del st.query_params[k]
-    except Exception:
-        pass
-
-def _sidebar_persist_nav_v18658(st, nav: str) -> None:
-    """Persist desktop sidebar navigation without forcing URL redirects.
-
-    v18.6.61: Do NOT write panel/mobile_nav query params from desktop buttons.
-    Query params kept re-applying the old page on every rerun and could make
-    Dashboard/Analyse/Top Picks/AI/System appear dead. File persistence is
-    enough for refresh/new login; button clicks update session_state directly.
-    """
-    try:
-        import json
-        from pathlib import Path
-        from storage_architecture import runtime_data_path
-        import re
-        user = st.session_state.get("auth_user") or {}
-        username = re.sub(r"[^A-Za-z0-9._-]+", "_", str(user.get("username") or "anonymous")).strip("._") or "anonymous"
-        path = runtime_data_path("ui_state", f"{username}.json")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "nav": str(nav or ""),
-            "group": str(st.session_state.get("ai_control_center_group_v1863aj") or ""),
-            "panel": str(st.session_state.get("ai_control_center_active_panel_v1863aj") or ""),
-            "tab": str(st.session_state.get("autonomy_core_workspace_slug_v1882") or st.session_state.get("paper_trading_active_tab_slug_v18674c") or ""),
-            "version": APP_VERSION,
-        }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
-
-
-
 def _sidebar_nav_href_v18659(st, nav: str) -> str:
     """Real href fallback for desktop nav.
 
@@ -82,15 +34,7 @@ def _sidebar_nav_href_v18659(st, nav: str) -> str:
     some sessions. These links make every sidebar item navigate by URL first,
     using the same panel parameter that the app already applies on startup.
     """
-    params = {}
-    try:
-        for k, v in dict(st.query_params).items():
-            if isinstance(v, (list, tuple)):
-                params[k] = str(v[0]) if v else ""
-            else:
-                params[k] = str(v)
-    except Exception:
-        params = {}
+    params = _plain_query_params(st)
     for sensitive_key in ("remember_token", "remember_bootstrap"):
         params.pop(sensitive_key, None)
     params.pop("mobile_nav", None)
@@ -130,183 +74,6 @@ def _sidebar_nav_links_v18659(st) -> None:
         )
     html.append("</div>")
     st.sidebar.markdown("".join(html), unsafe_allow_html=True)
-
-def _clear_control_center_nav_state_v18663(st) -> None:
-    """Clear stale control-center selection keys before a fresh sidebar click.
-
-    v18.6.63: previous versions left Long Engine radio/session keys alive.
-    Then every menu click reacted, but the control center snapped back to Long.
-    """
-    clear_exact = [
-        "ai_control_center_group_v1863m",
-        "ai_control_center_active_panel_v1863m",
-        "ai_control_center_active_real_panel_v18598",
-        "ai_control_center_group_v1863aj",
-        "ai_control_center_active_panel_v1863aj",
-        "ai_control_center_group_radio_v1863aj",
-        "analysis_pipeline_active_stage_v1863bz",
-    ]
-    for key in clear_exact:
-        try:
-            st.session_state.pop(key, None)
-        except Exception:
-            pass
-    try:
-        for key in list(st.session_state.keys()):
-            if str(key).startswith("ai_control_center_panel_radio_v1863aj_"):
-                st.session_state.pop(key, None)
-    except Exception:
-        pass
-    try:
-        if "panel" in st.query_params:
-            del st.query_params["panel"]
-        if "mobile_nav" in st.query_params:
-            del st.query_params["mobile_nav"]
-        for k in ("aa_nav", "aa_group", "aa_panel", "aa_tab", "aa_subtab"):
-            if k in st.query_params:
-                del st.query_params[k]
-    except Exception:
-        pass
-
-
-def _sidebar_nav_set_v18650(st, nav: str) -> None:
-    """Single real navigation path for desktop sidebar buttons.
-
-    v18.6.63: menu click is the source of truth. Stale Long Engine state is
-    cleared first so saved UI-state cannot override Dashboard/Analyse/Top Picks.
-    """
-    nav = str(nav or "").strip().lower()
-    _clear_control_center_nav_state_v18663(st)
-    st.session_state["ai_control_center_force_nav_v18663"] = nav
-    # RC4: every explicit sidebar click becomes the canonical active page.
-    # This prevents Driftssenter's previous active target from winning after a menu click.
-    st.session_state["active_nav_target_v18674c"] = nav
-    st.session_state["navigation_user_revision_v19143"] = int(st.session_state.get("navigation_user_revision_v19143", 0) or 0) + 1
-    st.session_state["navigation_last_source_v19143"] = "USER"
-    if nav == "dashboard":
-        st.session_state["ai_control_center_menu_open_v1863ag"] = True
-    elif nav == "analysis":
-        st.session_state["ai_control_center_group_v1863m"] = "AI Kandidattest"
-        st.session_state["ai_control_center_group_v1863aj"] = "AI Kandidattest"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "AI Kandidattest"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "AI Kandidattest"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "AI Kandidattest"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav in {"super_portfolio", "superportfolio"}:
-        nav = "market"
-        st.session_state["active_nav_target_v18674c"] = "market"
-        st.session_state["ai_control_center_force_nav_v18663"] = "market"
-        st.session_state["autonomy_core_workspace_slug_v1882"] = ""
-        st.session_state["ai_control_center_group_v1863m"] = "Marked og signaler"
-        st.session_state["ai_control_center_group_v1863aj"] = "Marked og signaler"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "🌍 Super Portfolio"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "🌍 Super Portfolio"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "🌍 Super Portfolio"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav == "top_picks":
-        st.session_state["ai_control_center_group_v1863m"] = "Marked og signaler"
-        st.session_state["ai_control_center_group_v1863aj"] = "Marked og signaler"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "Top Picks"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "Top Picks"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "Top Picks"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav in {"drift", "driftssenter", "drift_center"}:
-        nav = "drift_center"
-        st.session_state["active_nav_target_v18674c"] = "drift_center"
-        st.session_state["ai_control_center_force_nav_v18663"] = "drift_center"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav in {"portfolio", "reports", "jobs", "approvals", "operations"}:
-        nav = nav
-        if nav in {"portfolio", "approvals"}:
-            slug = "learning_portfolio"
-        elif nav == "operations":
-            slug = "operations"
-        else:
-            slug = "reports"
-        st.session_state["ai_control_center_group_v1863m"] = "Autonomi"
-        st.session_state["ai_control_center_group_v1863aj"] = "Autonomi"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "🧠 Autonomi – Kontrollsenter"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "🧠 Autonomi – Kontrollsenter"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "🧠 Autonomi – Kontrollsenter"
-        st.session_state["autonomy_core_workspace_slug_v1882"] = slug
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav == "long_engine":
-        st.session_state["ai_control_center_group_v1863m"] = "Long Engine"
-        st.session_state["ai_control_center_group_v1863aj"] = "Long Engine"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "Long Engine"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "Long Engine"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "Long Engine"
-        st.session_state["ai_control_center_group_radio_v1863aj"] = "Long Engine (1)"
-        st.session_state["ai_control_center_panel_radio_v1863aj_Long Engine"] = "Long Engine"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav == "ai":
-        st.session_state["ai_control_center_group_v1863m"] = "Analyse og prognose"
-        st.session_state["ai_control_center_group_v1863aj"] = "Analyse og prognose"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = True
-    elif nav in {"paper", "paper_trading", "papertrading"}:
-        nav = "paper_trading"
-        st.session_state["ai_control_center_group_v1863m"] = "Testing og portefolje"
-        st.session_state["ai_control_center_group_v1863aj"] = "Testing og portefolje"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "Paper Trading og kontroll"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "Paper Trading og kontroll"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "Paper Trading og kontroll"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav in {"autonomy", "autonomous", "autonomi"}:
-        nav = "autonomy"
-        st.session_state["ai_control_center_group_v1863m"] = "Autonomi"
-        st.session_state["ai_control_center_group_v1863aj"] = "Autonomi"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "🧠 Autonomi – Kontrollsenter"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "🧠 Autonomi – Kontrollsenter"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "🧠 Autonomi – Kontrollsenter"
-        st.session_state["ai_control_center_group_radio_v1863aj"] = "Autonomi (1)"
-        st.session_state["ai_control_center_panel_radio_v1863aj_Autonomi"] = "🧠 Autonomi – Kontrollsenter"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav in {"fx_alerts", "currency_alerts", "valutavarsler"}:
-        nav = "fx_alerts"
-        st.session_state["ai_control_center_group_v1863m"] = "Marked og signaler"
-        st.session_state["ai_control_center_group_v1863aj"] = "Marked og signaler"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "💱 Valutavarsler"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "💱 Valutavarsler"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "💱 Valutavarsler"
-        st.session_state["ai_control_center_route_lock_v19220_rc6"] = {
-            "nav": "fx_alerts", "group": "Marked og signaler", "panel": "💱 Valutavarsler"
-        }
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    elif nav == "system":
-        st.session_state["ai_control_center_group_v1863m"] = "System"
-        st.session_state["ai_control_center_group_v1863aj"] = "System"
-        st.session_state["ai_control_center_active_panel_v1863m"] = "System/admin"
-        st.session_state["ai_control_center_active_panel_v1863aj"] = "System/admin"
-        st.session_state["ai_control_center_active_real_panel_v18598"] = "System/admin"
-        st.session_state["ai_control_center_menu_open_v1863ag"] = False
-    sidebar_group_panel_v18674c = {
-        "dashboard": ("", ""),
-        "analysis": ("AI Kandidattest", "AI Kandidattest"),
-        "top_picks": ("Marked og signaler", "Top Picks"),
-        "market": ("Marked og signaler", str(st.session_state.get("ai_control_center_active_panel_v1863aj") or "🔍 Marked – Market Scanner")),
-        "super_portfolio": ("Marked og signaler", "🌍 Super Portfolio"),
-        "long_engine": ("Long Engine", "Long Engine"),
-        "ai": ("Analyse og prognose", ""),
-        "paper_trading": ("Testing og portefolje", "Paper Trading og kontroll"),
-        "autonomy": ("Autonomi", "🧠 Autonomi – Kontrollsenter"),
-        "fx_alerts": ("Marked og signaler", "💱 Valutavarsler"),
-        "portfolio": ("Autonomi", "🧠 Autonomi – Kontrollsenter"),
-        "reports": ("Autonomi", "🧠 Autonomi – Kontrollsenter"),
-        "jobs": ("Autonomi", "🧠 Autonomi – Kontrollsenter"),
-        "approvals": ("Autonomi", "🧠 Autonomi – Kontrollsenter"),
-        "operations": ("Autonomi", "🧠 Autonomi – Kontrollsenter"),
-        "drift_center": ("", ""),
-        "system": ("System", "System/admin"),
-    }
-    q_group, q_panel = sidebar_group_panel_v18674c.get(nav, ("", ""))
-    if q_group and q_panel:
-        st.session_state["ai_control_center_route_lock_v19220_rc6"] = {"nav":nav,"group":q_group,"panel":q_panel}
-    _sidebar_set_query_state_v18674c(st, nav, q_group, q_panel)
-    _sidebar_persist_nav_v18658(st, nav)
-    try:
-        st.rerun()
-    except Exception:
-        pass
 
 def _sidebar_nav_button_v18650(st, label: str, nav: str, key: str) -> None:
     if st.sidebar.button(label, key=key, width="stretch"):

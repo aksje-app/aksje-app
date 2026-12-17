@@ -193,7 +193,7 @@ class _FakeStreamlit:
 
 def test_explicit_menu_click_wins_and_sensitive_url_state_is_removed(monkeypatch) -> None:
     st = _FakeStreamlit()
-    monkeypatch.setattr(ui_sidebar_stable, "_sidebar_persist_nav_v18658", lambda *args, **kwargs: None)
+    monkeypatch.setattr(navigation_state, "persist_ui_state", lambda *args, **kwargs: None)
     ui_sidebar_stable._sidebar_nav_set_v18650(st, "reports")
     assert st.session_state["active_nav_target_v18674c"] == "reports"
     assert st.session_state["autonomy_core_workspace_slug_v1882"] == "reports"

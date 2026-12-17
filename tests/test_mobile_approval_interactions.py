@@ -1,23 +1,22 @@
 """Exercise the router with stale state and real Streamlit approval clicks."""
-import ast
 from dataclasses import asdict
 from pathlib import Path
-from types import SimpleNamespace
 import pytest
 from streamlit.testing.v1 import AppTest
 import autonomy_parameter_governance as gov
 import autonomous_portfolio as ap
 import controlled_parameter_learning as learning
 from services.storage_service import StorageService
+import navigation_state
 from navigation_state import (consume_global_navigation_route_v19220_rc14,
-    install_navigation_rerun_guard_v19220_rc14, set_global_navigation_state,
+    install_navigation_rerun_guard_v19220_rc14,
     GLOBAL_NAVIGATION_ROUTE_LEASE_KEY_V19220_RC14)
 from ui_library.shell import render_shell
 from tests.test_mobile_native_navigation import Fake
 
 ROOT = Path(__file__).resolve().parents[1]
 
-def test_single_portfolio_click_applies_workspace_through_real_router():
+def test_single_portfolio_click_applies_workspace_through_real_router(monkeypatch):
     st = Fake('aa_mobile_nav_portfolio')
     st.session_state.update(active_nav_target_v18674c='autonomy',
         ai_control_center_force_nav_v18663='autonomy',
@@ -29,13 +28,8 @@ def test_single_portfolio_click_applies_workspace_through_real_router():
     lease = st.session_state[GLOBAL_NAVIGATION_ROUTE_LEASE_KEY_V19220_RC14]
     assert lease['panel'] == ''  # old panel must not overwrite explicit click
     consume_global_navigation_route_v19220_rc14(st)
-    tree = ast.parse((ROOT/'app.py').read_text())
-    names = {'_clear_control_center_nav_state_v18663', '_apply_nav_target_v18658'}
-    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    scope = {'st': st, 'set_global_navigation_state': set_global_navigation_state,
-             '_persist_ui_state_v18658': lambda **kwargs: None}
-    exec(compile(ast.Module(body=functions, type_ignores=[]), 'app.py', 'exec'), scope)
-    assert scope['_apply_nav_target_v18658']('portfolio')
+    monkeypatch.setattr(navigation_state, "persist_ui_state", lambda *_args, **_kwargs: None)
+    assert navigation_state.apply_nav_target(st, 'portfolio')
     assert st.session_state['autonomy_core_workspace_slug_v1882'] == 'learning_portfolio'
     assert st.session_state['ai_control_center_group_v1863aj'] == 'Autonomi'
     assert st.reruns == 1

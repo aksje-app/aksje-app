@@ -27,13 +27,14 @@ def test_sidebar_navigation_contains_required_main_areas():
 
 def test_mobile_routes_cover_jobs_approvals_alerts_and_system():
     from ui_library.shell import AREA_ROUTES
+    routes = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
     assert {"job_schedule", "approvals", "alerts", "system"} <= {
         route.target for route in AREA_ROUTES["operations"]
     }
-    assert 'if nav in {"jobber", "jobs", "scheduler", "planlegger", "tidsplan"}' in APP
-    assert 'nav = "approvals"' in APP
-    assert 'nav = "operations"' in APP
-    assert 'nav = "system"' in APP
+    assert 'if nav in {"jobber", "jobs", "scheduler", "planlegger", "tidsplan"}' in routes
+    assert 'nav = "approvals"' in routes
+    assert 'nav = "operations"' in routes
+    assert 'nav = "system"' in routes
 
 
 def test_admin_and_drift_no_long_mobile_wrapping_labels():
