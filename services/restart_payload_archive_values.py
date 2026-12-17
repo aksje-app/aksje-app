@@ -103,6 +103,12 @@ class PayloadCache:
             self._key, self._value = key, value
             return value
 
+    def prefetch(self, references):
+        prefetch = getattr(self._loader, 'prefetch', None)
+        if prefetch is not None:
+            with self._lock:
+                prefetch(references)
+
 
 class LazyPayload(dict):
     """A read-only dict proxy whose entire payload is fetched only on access."""
@@ -124,6 +130,10 @@ class LazyPayload(dict):
 
     def _payload(self) -> FrozenDict:
         return self._cache.get(self._reference)
+
+    def prefetch_with(self, payloads):
+        self._cache.prefetch(payload.reference for payload in payloads
+                             if isinstance(payload, LazyPayload) and payload._cache is self._cache)
 
     def __getitem__(self, key):
         return self._payload()[key]

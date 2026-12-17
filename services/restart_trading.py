@@ -306,11 +306,12 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
                      state=deepcopy(session.state),decisions=session.decisions,
                      result={'execution_integrity': result['execution_integrity']} if compact_replay else result)
         def journal(current_doc):
-            ledger.verify(current_doc);updated=ledger._copy_document(current_doc,session.storage)
-            ledger._append(updated,'STRATEGY_RUN',payload);ledger.verify(updated);return updated
+            # AccountStorage verifies the full bundle before and after this append.
+            updated = ledger._copy_document(current_doc, session.storage)
+            ledger._append(updated, 'STRATEGY_RUN', payload)
+            return updated
         started = monotonic()
         session.storage.mutate_json(ledger.key(family),journal)
-        restart.verify_bundle(memory.bundle)
         log_slow_phase("verify_and_append_receipt", started)
         answer.update(result)
         return memory.bundle

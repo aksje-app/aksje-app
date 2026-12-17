@@ -187,3 +187,51 @@ def test_ui_snapshot_reads_all_archived_events_over_one_read_only_connection(pg,
         assert len(connections) == 1
         assert not connections[0].closed
     assert connections[0].closed
+
+
+def test_journal_replay_fetches_archived_history_in_bounded_batches(pg, active, monkeypatch):
+    from psycopg2.extensions import cursor
+    from services import portfolio_accounting as ledger
+    from services.economic_opening import digest
+
+    key, bundle = seed(pg, active, monkeypatch)
+    doc = bundle['accounts']['paper']
+    for i in range(2 * archive.PREFETCH_EVENTS):
+        request = dict(period=bundle['period_id'], family='paper', run_id=f'old-{i}',
+                       at=bundle['start_at'], note='Historisk kursgrunnlag æ ø å 📈')
+        ledger._append(doc, 'STRATEGY_RUN', dict(
+            request=request, request_sha256=digest(request), at=request['at'],
+            family='paper', period_id=request['period'], run_id=request['run_id'],
+            state={}, decisions=[], result={}))
+    pg.write_json(key, bundle)
+    migration.migrate(pg, key)
+
+    batches = []
+    single_fetches = []
+    connect = pg._conn
+
+    class Traced(cursor):
+        def execute(self, query, args=None):
+            if isinstance(query, str) and 'FROM unnest' in query:
+                batches.append((args, 'FOR SHARE OF kv' in query))
+            if isinstance(query, str) and 'SELECT CASE WHEN octet_length(payload)' in query:
+                single_fetches.append(args)
+            return super().execute(query, args)
+
+    def traced_connection():
+        conn = connect()
+        conn.cursor_factory = Traced
+        return conn
+
+    monkeypatch.setattr(pg, '_conn', traced_connection)
+
+    def replay_twice(root):
+        for _ in range(2):
+            restart.verify_bundle(root, families=('paper',))
+        assert root['accounts']['paper'] == doc
+        return root
+
+    pg.mutate_json(key, replay_twice, encode=lambda _: pytest.fail('Read-only replay changed history'))
+    assert [len(args[0]) for args, _ in batches] == [archive.PREFETCH_EVENTS, archive.PREFETCH_EVENTS, 2]
+    assert all(locked and sum(args[1]) <= archive.PREFETCH_BYTES for args, locked in batches)
+    assert not single_fetches

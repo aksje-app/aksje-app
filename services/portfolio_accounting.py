@@ -53,7 +53,20 @@ def _bounded_archived_digest(value):
     return sha256(raw.encode()).hexdigest()
 
 
-def verify(doc, *, bounded_archive=False, visit_event=None):
+def _journal_events(events):
+    from services.restart_payload_archive import PREFETCH_EVENTS
+    from services.restart_payload_archive_values import LazyPayload
+
+    for offset in range(0, len(events), PREFETCH_EVENTS):
+        batch = events[offset:offset + PREFETCH_EVENTS]
+        payloads = [event['payload'] for event in batch]
+        archived = next((payload for payload in payloads if isinstance(payload, LazyPayload)), None)
+        if archived is not None:
+            archived.prefetch_with(payloads)
+        yield from batch
+
+
+def verify(doc, *, visit_event=None):
     if not doc:
         return
     if not doc.get('events') or doc['events'][0].get('kind') != 'PREPARED':
@@ -70,10 +83,10 @@ def verify(doc, *, bounded_archive=False, visit_event=None):
     strategy_runs = set()
     from services.restart_payload_archive_values import LazyPayload
     previous = None
-    for i, event in enumerate(doc['events'], 1):
+    for i, event in enumerate(_journal_events(doc['events']), 1):
         payload = event['payload']
         fingerprint = digest
-        if (bounded_archive and isinstance(payload, LazyPayload)
+        if (isinstance(payload, LazyPayload)
                 and payload.reference['uncompressed_bytes'] <= 8 * 1024**2):
             fingerprint = _bounded_archived_digest
         body = {key: value for key, value in event.items() if key != 'hash'}

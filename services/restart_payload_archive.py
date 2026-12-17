@@ -18,6 +18,8 @@ KEY = 'scheduler/restart_payload_archive.json'
 MAX_PAYLOAD_RAW_BYTES = 64 * 1024**2
 MAX_PAYLOAD_STORED_BYTES = 8 * 1024**2
 ENCODED_CACHE_BYTES = 64 * 1024**2
+PREFETCH_BYTES = 8 * 1024**2
+PREFETCH_EVENTS = 32
 REF_MARKER = 'SHA256_JSON_V1'
 PERIOD = r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}'
 
@@ -127,13 +129,22 @@ def hydrate(root, loader):
     return root
 
 
-def validating_loader(fetch):
-    """Per-root compressed LRU; every miss verifies envelope and original bytes."""
+def validating_loader(fetch, *, fetch_many=None):
+    """Per-root compressed LRU; every payload access verifies the stored bytes."""
     from services.restart_payload_codec import MARKER as V1, decode_document
     cache = OrderedDict()
     total = 0
-    def load(reference):
+    def remember(key, encoded):
         nonlocal total
+        if len(encoded) > ENCODED_CACHE_BYTES:
+            return
+        while cache and total + len(encoded) > ENCODED_CACHE_BYTES:
+            _, previous = cache.popitem(last=False)
+            total -= len(previous)
+        cache[key] = encoded
+        total += len(encoded)
+
+    def load(reference):
         ref = validate_reference(dict(reference))
         key = ref['key']
         encoded = cache.get(key)
@@ -150,15 +161,35 @@ def validating_loader(fetch):
         value = decode_document(envelope)
         if not isinstance(value, dict):
             raise RestartPayloadError('Historical payload must decode to an object')
-        if key not in cache and len(encoded) <= ENCODED_CACHE_BYTES:
-            while cache and total + len(encoded) > ENCODED_CACHE_BYTES:
-                _, previous = cache.popitem(last=False)
-                total -= len(previous)
-            cache[key] = encoded
-            total += len(encoded)
+        if key not in cache:
+            remember(key, encoded)
         if key in cache:
             cache.move_to_end(key)
         return value
+
+    def prefetch(references):
+        if fetch_many is None:
+            return
+        missing = {}
+        remaining = min(PREFETCH_BYTES, ENCODED_CACHE_BYTES)
+        for reference in references:
+            ref = validate_reference(dict(reference))
+            key = ref['key']
+            if key in cache or key in missing:
+                continue
+            # Bound the SQL result even if blob metadata is corrupt. Values
+            # above this estimate still use the existing bounded single read.
+            ceiling = min(MAX_PAYLOAD_STORED_BYTES, 1024 + 2 * ref['uncompressed_bytes'])
+            if ceiling <= remaining:
+                missing[key] = ceiling
+                remaining -= ceiling
+        if len(missing) < 2:
+            return
+        for key, encoded in fetch_many(missing):
+            if isinstance(encoded, str) and len(encoded) <= missing[key]:
+                remember(key, encoded)
+
+    load.prefetch = prefetch
     return load
 
 
@@ -178,7 +209,25 @@ def make_loader(storage, connection=None, *, lock_rows=True):
         finally:
             if own:
                 conn.close()
-    return validating_loader(fetch)
+
+    def fetch_many(limits):
+        own = connection is None or connection.closed
+        conn = storage._conn() if own else connection
+        try:
+            with conn.cursor() as cur:
+                lock = ' FOR SHARE OF kv' if not own and lock_rows else ''
+                cur.execute('''
+                    SELECT kv.name, CASE WHEN octet_length(kv.payload) <= refs.ceiling THEN kv.payload END
+                    FROM unnest(%s::text[], %s::int[]) AS refs(name, ceiling)
+                    JOIN app_kv_store AS kv ON kv.name = refs.name
+                    ORDER BY kv.name
+                ''' + lock, (list(limits), list(limits.values())))
+                return cur.fetchall()
+        finally:
+            if own:
+                conn.close()
+
+    return validating_loader(fetch, fetch_many=fetch_many)
 
 
 def encode_document(cur, root_key, document):
