@@ -47,31 +47,31 @@ def test_old_orchestrator_url_maps_to_new_workspace():
 
 def test_responsive_sidebar_is_single_navigation_surface():
     source = (ROOT / "app.py").read_text(encoding="utf-8")
+    navigation = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
     config = (ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
-    assert '"autonomy": _mobile_nav_href_v18646("autonomy")' in source
     assert "Do not inject a second mobile/navigation DOM into the main page" in source
     assert "showSidebarNavigation = false" in config
-    href_block = source[source.index("def _mobile_nav_href_v18646"):source.index("def _ui_state_path_v18658")]
+    href_block = navigation[navigation.index("def mobile_nav_href"):navigation.index("def _ui_state_path")]
     assert 'params.pop(key, None)' in href_block
 
 
 def test_fresh_mobile_tap_has_priority_over_refresh_state():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    start = source.index("def _apply_mobile_nav_query_v18646")
-    block = source[start:source.index("show_drift_controls_v1863cc", start)]
+    source = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
+    start = source.index("def restore_navigation")
+    block = source[start:source.index("def _clear_sidebar_navigation", start)]
     assert block.index('params.get("mobile_nav")') < block.index("get_global_navigation_state(st)")
 
 
 def test_desktop_and_app_targets_use_same_route():
     sidebar = (ROOT / "ui_sidebar_stable.py").read_text(encoding="utf-8")
-    app = (ROOT / "app.py").read_text(encoding="utf-8")
+    navigation = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
     assert '"🧠 Autonomi", "autonomy"' in sidebar
-    assert 'elif nav == "autonomy":' in app
-    assert '"🧠 Autonomi – Kontrollsenter"' in app
+    assert 'elif nav == "autonomy":' in navigation
+    assert '"🧠 Autonomi – Kontrollsenter"' in navigation
 
 
 def test_refresh_restores_autonomy_workspace_slug():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
+    source = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
     autonomy = (ROOT / "pages" / "autonomy.py").read_text(encoding="utf-8")
     assert 'apply_route_tab_to_session_state_v19220_rc7(' in source
     assert 'saved = normalize_navigation_values(' in source

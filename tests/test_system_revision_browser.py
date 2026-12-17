@@ -254,14 +254,12 @@ def test_nok_accounting_status_and_complete_draft_downloads(app_server,width,rou
         browser=pw.chromium.launch(executable_path=os.environ.get('BROWSER_EXECUTABLE') or None)
         page=browser.new_page(viewport={'width':width,'height':900},accept_downloads=True)
         page.goto(app_server+'/?aa_nav='+route)
-        panel=page.locator('[data-testid="stExpander"]').filter(has_text='NOK-regnskap – dokumentert periode og historikk')
-        panel.locator('summary').wait_for(timeout=45000)
-        panel.locator('summary').click()
+        panel = _open_accounting_panel(page, 'NOK-regnskap – dokumentert periode og historikk')
         panel.get_by_text('Status: Utkast – ikke aktivert',exact=True).wait_for()
         assert 'Historiske modellresultater, inkludert tap, beholdes' in panel.inner_text()
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=45000)
         with page.expect_download() as download:
-            panel.get_by_role('button',name='Last ned NOK-regnskap og journal (JSON)',exact=True).click()
+            panel.get_by_role('button',name='Last ned NOK-regnskap og journal (JSON)',exact=True).press('Enter')
         data=json.loads(Path(download.value.path()).read_bytes())
         assert data['status']=='DRAFT'
         assert data['new_period']['approval'] is None
@@ -270,7 +268,7 @@ def test_nok_accounting_status_and_complete_draft_downloads(app_server,width,rou
         assert data['new_period']['verification']['status']=='BESTÅTT'
         assert data['legacy_result_basis']=='HISTORISK – IKKE VERIFISERT NETTO NOK'
         with page.expect_download() as download:
-            panel.get_by_role('button',name='Last ned full NOK-journal (CSV)',exact=True).click()
+            panel.get_by_role('button',name='Last ned full NOK-journal (CSV)',exact=True).press('Enter')
         import csv
         text=Path(download.value.path()).read_text(encoding='utf-8-sig')
         rows=list(csv.reader(__import__('io').StringIO(text)))
@@ -331,12 +329,11 @@ def test_documented_model_dividend_and_cashflow_report(app_server,width,monkeypa
         browser=pw.chromium.launch(executable_path=os.environ.get('BROWSER_EXECUTABLE') or None)
         page=browser.new_page(viewport={'width':width,'height':900},accept_downloads=True)
         page.goto(app_server+'/?aa_nav=paper_trading')
-        panel=page.locator('[data-testid="stExpander"]').filter(has_text='NOK-regnskap – dokumentert periode og historikk')
-        panel.locator('summary').wait_for(timeout=45000);panel.locator('summary').click()
+        panel = _open_accounting_panel(page, 'NOK-regnskap – dokumentert periode og historikk')
         panel.get_by_text('Tidsvektet avkastning med dokumentert NAV ved kapitalbevegelser.',exact=True).wait_for()
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=45000)
         with page.expect_download() as download:
-            panel.get_by_role('button',name='Last ned NOK-regnskap og journal (JSON)',exact=True).click()
+            panel.get_by_role('button',name='Last ned NOK-regnskap og journal (JSON)',exact=True).press('Enter')
         result=json.loads(Path(download.value.path()).read_bytes())['new_period']
         assert result['dividend_income_nok']==85
         assert result['external_net_flows_nok']==1000
@@ -345,6 +342,21 @@ def test_documented_model_dividend_and_cashflow_report(app_server,width,monkeypa
         assert not page.locator('[data-testid="stException"]').count()
         browser.close()
     assert storage.read_json(accounting.key('paper'))==before
+
+
+def _open_accounting_panel(page, title):
+    """Open the expander after routing finishes replacing the workspace."""
+    panel = page.locator('[data-testid="stExpander"]').filter(has_text=title)
+    summary = panel.locator('summary').first
+    summary.wait_for(timeout=45000)
+    page.wait_for_function(
+        "document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",
+        timeout=45000,
+    )
+    # Mobile layout can shift between pointer-down and click. Keyboard
+    # activation opens the native disclosure without depending on its position.
+    summary.press('Enter')
+    return panel
 
 
 @pytest.mark.parametrize('width',[1280,375])
@@ -358,12 +370,11 @@ def test_controlled_restart_plan_preserves_history_and_never_activates(app_serve
         browser=pw.chromium.launch(executable_path=os.environ.get('BROWSER_EXECUTABLE') or None)
         page=browser.new_page(viewport={'width':width,'height':900},accept_downloads=True)
         page.goto(app_server+'/?aa_nav='+route)
-        panel=page.locator('[data-testid="stExpander"]').filter(has_text='Kontrollert ny start – separat simuleringsperiode')
-        panel.locator('summary').wait_for(timeout=45000);panel.locator('summary').click()
+        panel = _open_accounting_panel(page, 'Kontrollert ny start – separat simuleringsperiode')
         panel.get_by_text('Tidligere strategilæring: beholdes med modeller, parametere og observasjoner.',exact=True).wait_for()
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=45000)
         with page.expect_download() as download:
-            panel.get_by_role('button',name='Last ned restartplan / valgt ny periode (JSON)',exact=True).click()
+            panel.get_by_role('button',name='Last ned restartplan / valgt ny periode (JSON)',exact=True).press('Enter')
         data=json.loads(Path(download.value.path()).read_bytes())
         assert data['status']=='WAITING_FOR_VERIFIED_ARCHIVE'
         assert data['capital_nok']==capital and data['positions']=={}
@@ -405,8 +416,7 @@ def test_documented_restart_metrics_charts_and_all_downloads(app_server,width,ro
         browser=pw.chromium.launch(executable_path=os.environ.get('BROWSER_EXECUTABLE') or None)
         page=browser.new_page(viewport={'width':width,'height':900},accept_downloads=True)
         page.goto(app_server+'/?aa_nav='+route)
-        panel=page.locator('[data-testid="stExpander"]').filter(has_text='Kontrollert ny start – separat simuleringsperiode')
-        panel.locator('summary').first.click()
+        panel = _open_accounting_panel(page, 'Kontrollert ny start – separat simuleringsperiode')
         panel.get_by_label('Periode-ID for innsyn i klargjort ny konto').fill(period_id)
         panel.get_by_label('Periode-ID for innsyn i klargjort ny konto').press('Enter')
         metric=panel.get_by_text('Nettoavkastning etter kostnader %',exact=True)
@@ -415,7 +425,7 @@ def test_documented_restart_metrics_charts_and_all_downloads(app_server,width,ro
         metric.wait_for(state='attached',timeout=30000)
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=30000)
         if not panel.locator('details').first.evaluate('(element) => element.open'):
-            panel.locator('summary').first.click()
+            panel.locator('summary').first.press('Enter')
         metric.wait_for(state='visible',timeout=30000)
         page.wait_for_function("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'",timeout=30000)
         assert not page.locator('[data-testid="stException"]').count()
@@ -425,7 +435,7 @@ def test_documented_restart_metrics_charts_and_all_downloads(app_server,width,ro
         panel.locator('[data-testid="stVegaLiteChart"]').wait_for(state='attached',timeout=15000)
         for fmt in ['csv','xlsx','pdf','zip']:
             with page.expect_download() as download:
-                panel.get_by_role('button',name='Last ned valgt NOK-periode ('+fmt.upper()+')',exact=True).click()
+                panel.get_by_role('button',name='Last ned valgt NOK-periode ('+fmt.upper()+')',exact=True).press('Enter')
             raw=Path(download.value.path()).read_bytes()
             if fmt=='pdf': assert period_id in ''.join(p.extract_text() for p in PdfReader(BytesIO(raw)).pages)
             elif fmt=='csv': assert period_id in raw.decode('utf-8-sig')

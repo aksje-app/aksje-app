@@ -14,9 +14,9 @@ def test_overview_super_portfolio_quick_action_uses_dedicated_route():
 
 
 def test_navigation_helper_treats_super_portfolio_as_direct_destination():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
-    start = source.index("def _apply_nav_target_v18658")
-    end = source.index("def _apply_mobile_nav_query_v18646", start)
+    source = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
+    start = source.index("def apply_nav_target")
+    end = source.index("def restore_navigation", start)
     block = source[start:end]
     assert 'direct_super_portfolio = nav in {"super_portfolio", "superportfolio"}' in block
     assert 'st.session_state["autonomy_core_workspace_slug_v1882"] = ""' in block
@@ -44,5 +44,5 @@ def test_autonomy_direct_workspace_renders_super_portfolio_before_mode_gate():
 
 
 def test_rc16_33q_direct_route_contract_remains_present():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
+    source = (ROOT / "navigation_state.py").read_text(encoding="utf-8")
     assert 'direct_super_portfolio = nav in {"super_portfolio", "superportfolio"}' in source

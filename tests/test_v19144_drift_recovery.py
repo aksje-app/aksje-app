@@ -106,8 +106,8 @@ def test_orchestrator_refresh_is_fragment_scoped_and_navigation_guarded():
 
 
 def test_user_navigation_state_is_runtime_scoped_not_git_data():
-    source = Path("app.py").read_text(encoding="utf-8")
-    block = source.split("def _ui_state_path_v18658", 1)[1].split("def _persist_ui_state_v18658", 1)[0]
+    source = Path("navigation_state.py").read_text(encoding="utf-8")
+    block = source.split("def _ui_state_path", 1)[1].split("def load_ui_state", 1)[0]
     assert "runtime_data_path" in block
     assert "auth_user" in block
     assert 'Path("data/ui_state_v18658.json")' not in block

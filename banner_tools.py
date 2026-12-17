@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from collections.abc import Mapping
 
 
@@ -118,3 +119,22 @@ def merge_ticker_maps(current: Mapping[str, str], imported: Mapping[str, list[st
                 seen.add(ticker)
         result[market] = ", ".join(existing)
     return result
+
+
+def normalize_user_ticker(ticker: str) -> str:
+    """Normaliserer manuell ticker uten å falle stille tilbake til AAPL."""
+    value = str(ticker or "").strip().upper().replace(" ", "")
+    aliases = {"ORKLY": "ORK.OL", "ORK": "ORK.OL"}
+    return aliases.get(value, value)
+
+
+def parse_manual_tickers(text: str) -> list[str]:
+    values = re.split(r"[\s,;|/]+", str(text or ""))
+    out, seen = [], set()
+    for raw in values:
+        ticker = normalize_user_ticker(raw)
+        if not ticker or ticker in seen:
+            continue
+        seen.add(ticker)
+        out.append(ticker)
+    return out

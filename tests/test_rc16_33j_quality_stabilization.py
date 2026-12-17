@@ -40,7 +40,7 @@ def test_quality_report_return_route_is_accepted_by_main_router_contract():
 
 
 def test_app_uses_central_deep_link_contract_not_private_hardcoded_allowlist():
-    src = Path("app.py").read_text(encoding="utf-8")
+    src = Path("navigation_state.py").read_text(encoding="utf-8")
     assert "from quality_stability_contract import is_supported_deep_link_nav" in src
     assert "if is_supported_deep_link_nav(nav_from_url):" in src
     assert 'nav_from_url in {"dashboard"' not in src
