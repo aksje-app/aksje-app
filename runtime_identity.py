@@ -39,10 +39,9 @@ def publish_runtime_identity(role: str) -> dict:
 def runtime_identity_snapshot(max_age_minutes: int | None = None) -> dict:
     """Return cluster identity without letting retired/stale peers poison UI forever.
 
-    Fresh identities remain strict: any fresh version/commit disagreement is a
-    critical mismatch. Identities older than the freshness window are exposed
-    separately for diagnostics but do not keep the red banner alive after all
-    active services have converged on the new release.
+    Compare current Render services. A newer report-scheduler observation can
+    supersede an earlier scan from that same service. Keep both observations
+    available for diagnostics.
     """
     index = read_json(IDENTITY_INDEX_KEY, IDENTITY_INDEX_PATH, {})
     identities = dict(index) if isinstance(index, dict) else {}
@@ -54,6 +53,7 @@ def runtime_identity_snapshot(max_age_minutes: int | None = None) -> dict:
     now = datetime.now(timezone.utc)
     fresh: dict[str, dict] = {}
     stale: dict[str, dict] = {}
+    observed_times: dict[str, datetime] = {}
     for role, row in identities.items():
         if not isinstance(row, dict):
             continue
@@ -68,13 +68,26 @@ def runtime_identity_snapshot(max_age_minutes: int | None = None) -> dict:
         enriched["age_minutes"] = round(age_minutes, 1)
         if age_minutes <= float(max_age_minutes):
             fresh[str(role)] = enriched
+            observed_times[str(role)] = observed
         else:
             stale[str(role)] = enriched
-    versions = sorted({str(row.get("version")) for row in fresh.values() if row.get("version")})
-    commits = sorted({str(row.get("commit")) for row in fresh.values() if row.get("commit") not in {None, "", "ukjent"}})
+    scheduler = fresh.get("report_scheduler", {})
+    paper_scan = fresh.get("paper_scanner", {})
+    superseded = {}
+    if (scheduler.get("service") and scheduler["service"] == paper_scan.get("service")
+            and scheduler.get("commit") not in {None, "", "ukjent"}
+            and scheduler.get("version")
+            and observed_times["report_scheduler"] > observed_times["paper_scanner"]):
+        # Render runs only one invocation of a cron service at a time. An
+        # embedded Paper scan from the previous invocation is historical even
+        # while its timestamp is inside the general freshness window.
+        superseded["paper_scanner"] = paper_scan
+    comparable = [row for role, row in fresh.items() if role not in superseded]
+    versions = sorted({str(row.get("version")) for row in comparable if row.get("version")})
+    commits = sorted({str(row.get("commit")) for row in comparable if row.get("commit") not in {None, "", "ukjent"}})
     return {
         "expected_version": APP_VERSION, "identities": identities, "fresh_identities": fresh,
-        "stale_identities": stale, "freshness_minutes": int(max_age_minutes),
+        "stale_identities": stale, "superseded_identities": superseded, "freshness_minutes": int(max_age_minutes),
         "version_mismatch": len(versions) > 1 or any(v != APP_VERSION for v in versions),
         "commit_mismatch": len(commits) > 1, "versions": versions, "commits": commits,
     }
