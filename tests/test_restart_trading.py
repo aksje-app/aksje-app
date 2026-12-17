@@ -122,6 +122,52 @@ def test_paper_ordinary_auto_trade_buy_profit_protect(active,monkeypatch):
     assert account['positions']=={} and account['realized_pnl']>0
 
 
+def test_portfolio_projection_reconciles_once_per_account_state(active, monkeypatch):
+    backend, bundle, _ = active
+    when = at(active)
+    quotes = evidence(when)
+    quotes['SECOND'] = deepcopy(quotes['TEST'])
+    nav_calls = []
+    original_nav = trading.Session.nav
+
+    def count_nav(session):
+        nav = original_nav(session)
+        nav_calls.append(nav)
+        return nav
+
+    monkeypatch.setattr(trading.Session, 'nav', count_nav)
+
+    def operation(session):
+        session.fill('SECOND', 'BUY', 2, 100, 'Second holding')
+        before = session.projection()
+        session.fill('TEST', 'SELL', 1, 100, 'Close first holding')
+        after = session.projection()
+        assert nav_calls == [before['portfolio_value'], after['portfolio_value']]
+        assert after['portfolio_value'] < before['portfolio_value']
+        assert set(before['positions']) == {'TEST', 'SECOND'}
+        assert set(after['positions']) == {'SECOND'}
+        for view in (before, after):
+            for position in view['positions'].values():
+                assert position['target_weight_pct'] == pytest.approx(
+                    position['market_value'] / view['portfolio_value'] * 100)
+        return {'portfolio_value': after['portfolio_value']}
+
+    # Paper allows one action per instrument in a strategy job. Use a first
+    # transaction to open TEST, then project on both sides of a later fill.
+    def open_first(session):
+        session.fill('TEST', 'BUY', 1, 100, 'First holding')
+        return {}
+
+    period = bundle['period_id']
+    ref = trading.account_reference(period, 'paper', storage=backend)
+    trading.run(period_id=period, family='paper', run_id='open-first', at=when, evidence=quotes,
+                settings={}, operation=open_first, strategy_input={}, account_ref=ref, storage=backend)
+    nav_calls.clear()
+    trading.run(period_id=period, family='paper', run_id='project-holdings', at=when, evidence=quotes,
+                settings={}, operation=operation, strategy_input={}, account_ref=ref, storage=backend)
+    assert len(nav_calls) == 3  # Two projections and the final pre-commit valuation.
+
+
 @pytest.mark.parametrize('failure',['stale','fx','wrong-period','draft','integrity','scope','costs'])
 def test_failures_never_fall_back_or_change_any_account(active,failure,monkeypatch):
     storage,bundle,scoped=active;time=at(active);ev=evidence(time)

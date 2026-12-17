@@ -154,17 +154,19 @@ class Session:
         return doc['account']['trades'][-1]
     def projection(self):
         account = self.account()
+        nav = self.nav()
         positions = {}
         for ticker, pos in account['positions'].items():
             meta = deepcopy((self.state.get('positions') or {}).get(ticker, {}))
+            market_value = self.market_value(ticker, pos['quantity'], pos['last_price'])
             # Ledger fields ALWAYS win over cached strategy state.
             positions[ticker] = {**meta, **deepcopy(pos), 'ticker':ticker,
                 'shares':pos['quantity'],'units':pos['quantity'],
                 'entry_price':pos.get('average_price'), 'avg_price':pos.get('average_price'),
-                'market_value':self.market_value(ticker,pos['quantity'],pos['last_price']),
+                'market_value':market_value,
                 'market_data_at':pos['price_observed_at'], 'asset_type':'Aksje',
                 'execution_quote':dict(price=self.quote(ticker)['price'],market_data_at=self.quote(ticker)['observed_at'],source=self.quote(ticker)['source'],adjustment='raw'),
-                'target_weight_pct':self.market_value(ticker,pos['quantity'],pos['last_price'])/self.nav()*100}
+                'target_weight_pct':market_value/nav*100}
         receipts = [e['payload'] for e in self.doc()['events'] if e['kind']=='STRATEGY_RUN']
         reasons = {d['trade_id']:d for run in receipts for d in run['decisions'] if d.get('trade_id')}
         reasons.update({d['trade_id']:d for d in self.decisions if d.get('trade_id')})
@@ -172,7 +174,7 @@ class Session:
                    'amount':t['gross_value'],'pnl_amount':t['pnl']} for t in (reversed(account['trades']) if self.family=='paper' else account['trades'])]
         return {**deepcopy(self.state),'cash':account['cash'],'initial_cash':account['initial_cash'],
                 'status':'ACTIVE','positions':positions,'trades':trades,'realized_pnl':account['realized_pnl'],
-                'portfolio_value':self.nav(),'high_watermark':max(self.state.get('high_watermark',0),self.nav())}
+                'portfolio_value':nav,'high_watermark':max(self.state.get('high_watermark',0),nav)}
     def nav(self):
         report = ledger.report(self.family,storage=self.storage,at=stamp(self.at))['new_period']
         if report['verification']['status'] != 'BESTÅTT': raise ValueError('Unreconciled or unverified NAV blocks trading')
@@ -306,11 +308,12 @@ def run(*, period_id, family, run_id, at, evidence, settings, operation, strateg
                      state=deepcopy(session.state),decisions=session.decisions,
                      result={'execution_integrity': result['execution_integrity']} if compact_replay else result)
         def journal(current_doc):
-            ledger.verify(current_doc);updated=ledger._copy_document(current_doc,session.storage)
-            ledger._append(updated,'STRATEGY_RUN',payload);ledger.verify(updated);return updated
+            # AccountStorage verifies the full bundle before and after this append.
+            updated = ledger._copy_document(current_doc, session.storage)
+            ledger._append(updated, 'STRATEGY_RUN', payload)
+            return updated
         started = monotonic()
         session.storage.mutate_json(ledger.key(family),journal)
-        restart.verify_bundle(memory.bundle)
         log_slow_phase("verify_and_append_receipt", started)
         answer.update(result)
         return memory.bundle

@@ -158,10 +158,10 @@ def verify_bundle(bundle, *, families=None, visit_event=None):
         raise ValueError('Restart preparation integrity failure')
     for family in families:
         doc = bundle['accounts'][family]
-        if read_projection:
-            accounting.verify(doc, bounded_archive=True, visit_event=visit_event)
-        else:
+        if visit_event is None:
             accounting.verify(doc)
+        else:
+            accounting.verify(doc, visit_event=visit_event)
         opening=doc['account']['opening_document']
         if (doc['family']!=family or doc['opening_sha256']!=bundle['opening_sha256s'][family]
                 or opening['positions']!={} or opening['cash_nok']!=bundle['capitals_nok'][family]
