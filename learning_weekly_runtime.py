@@ -282,7 +282,11 @@ def run(service, *, now=None, deadline=45):
         elapsed = now - at(previous_database['measured_at'])
         if elapsed >= timedelta(days=1):
             change = database['database_bytes'] - previous_database['database_bytes']
-            database['projected_30_day_growth_bytes'] = int(change * timedelta(days=30) / elapsed)
+            # Scale bytes by a ratio of durations without growing a timedelta.
+            microsecond = timedelta(microseconds=1)
+            window_us = timedelta(days=30) // microsecond
+            projected = abs(change) * window_us // (elapsed // microsecond)
+            database['projected_30_day_growth_bytes'] = projected if change >= 0 else -projected
     if database:
         database['measured_at'] = now.isoformat()
     from learning_operational_metrics import realized_change, required_delivery

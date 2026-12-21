@@ -144,6 +144,32 @@ def test_independent_catchup_and_manual_resume(tmp_path, monkeypatch):
     assert service.read_json('autonomous_portfolio/parameters.json') is None
 
 
+@pytest.mark.parametrize(('change', 'projection'), [
+    (1_200_000_000, 5_142_857_142),
+    (-1_200_000_000, -5_142_857_142),
+])
+def test_weekly_resume_preserves_growth_projection_for_large_changes(tmp_path, monkeypatch, change, projection):
+    import learning_weekly_runtime as runtime
+    from autonomous_portfolio import AutonomousParameters
+
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(runtime, 'production_profile', lambda _: (asdict(AutonomousParameters()), 'strategy'))
+    previous_bytes = 2_800_000_000
+    service.write_json(STATE, {'database': {
+        'database_bytes': previous_bytes, 'measured_at': (NOW - timedelta(days=7)).isoformat(),
+    }})
+    monkeypatch.setattr(runtime, 'database_measure', lambda _: {'database_bytes': previous_bytes + change})
+
+    assert run(service, now=NOW - timedelta(minutes=30), deadline=0)['status'] == 'CHECKPOINTED'
+    result = run(service, now=NOW)
+
+    assert result['status'] == 'COMPLETED'
+    state = service.read_json(STATE)
+    assert state['database']['projected_30_day_growth_bytes'] == projection
+    assert service.read_json(state['last_weekly']['key'])['database'] == state['database']
+    assert run(service, now=NOW + timedelta(minutes=30))['status'] == 'NOT_DUE'
+
+
 def test_weekly_pdf_notification_is_sent_once(tmp_path, monkeypatch):
     import learning_observation_engine as legacy
     import learning_weekly_runtime as runtime
