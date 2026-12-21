@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 
 from learning_parameter_registry import PARAMETERS, UPSTREAM
-from learning_weekly_runtime import CATCHUP, ROOT, STATE, production_profile, request_manual, scheduled_slot, shadow_mode
+from learning_weekly_runtime import CATCHUP, ROOT, STATE, evaluation_inputs, production_profile, request_manual, scheduled_slot, shadow_mode
 from local_time import display_time, display_timezone_name
 
 
@@ -24,6 +24,7 @@ def render_learning_control_center(namespace='learning', *, service=None):
         st.caption('Skyggemodus · parametere kan ikke aktiveres her')
     state = service.read_json(STATE, {}) or {}
     job, latest = state.get('job') or {}, state.get('latest') or {}
+    has_evidence = bool(evaluation_inputs(service) or (job.get('status') == 'RUNNING' and job.get('datasets')))
     results = latest.get('rows') or {}
     try:
         config, _ = production_profile(service)
@@ -53,14 +54,18 @@ def render_learning_control_center(namespace='learning', *, service=None):
 
     if settings.get('emergency_stop'):
         st.warning('Læring er pauset av nødstopp.')
-    elif job_status == 'RUNNING':
-        st.progress(min(1.0, len(job.get('rows') or {}) / len(PARAMETERS)), text='Parametere gjennomgås')
+    elif not has_evidence:
+        st.info('Parametertesting venter på registrerte data for parvise sammenligninger.')
+    elif job_status == 'RUNNING' and job.get('datasets'):
+        datasets = job['datasets']
+        st.progress(len(datasets.keys() & (job.get('rows') or {}).keys()) / len(datasets), text='Parametere gjennomgås')
     elif job_status == 'STALE_PROFILE':
         st.warning('Evalueringen ble avbrutt fordi produksjonsprofilen ble endret.')
     elif job_status == 'EXPIRED':
         st.warning('Evalueringens tidsvindu utløp før den ble ferdig.')
 
-    if latest.get('completed_at'):
+    empty_evaluation = latest.get('input_sessions') == 0 and not latest.get('datasets')
+    if latest.get('completed_at') and not empty_evaluation:
         qualified = latest.get('qualified_sessions')
         total = latest.get('input_sessions')
         if total == 0:
@@ -75,17 +80,17 @@ def render_learning_control_center(namespace='learning', *, service=None):
         comparisons, proposals = latest.get('completed_comparisons'), latest.get('proposals')
         if comparisons is not None and proposals is not None:
             st.write(f'{comparisons} fullførte sammenligninger · {proposals} vurderingsklare forslag')
-    else:
+    elif has_evidence:
         st.info('Ingen fullført evaluering er registrert ennå.')
 
     if not campaign:
         st.caption('Kildeinntaket har ingen aktiv kildekampanje for historisk sammenligning og skyggetest.')
-    if automatic_enabled and not settings.get('emergency_stop'):
+    if automatic_enabled and has_evidence and not settings.get('emergency_stop'):
         if last_weekly.get('id') != week and now <= due + CATCHUP:
             st.caption(f'Ukens automatiske evalueringsvindu åpnet {date_label(due)}')
         else:
             st.caption(f'Neste ukentlige evaluering {date_label(next_due)}')
-    elif not settings.get('emergency_stop'):
+    elif not automatic_enabled and not settings.get('emergency_stop'):
         st.caption('Ukentlig evaluering er slått av.')
     user = st.session_state.get('auth_user') or {}
     actor = str(user.get('username') or user.get('email') or user.get('id') or '')
@@ -106,7 +111,7 @@ def render_learning_control_center(namespace='learning', *, service=None):
     if manual:
         st.caption(f'Manuell evaluering bestilt {date_label(manual.get("requested_at"))}.')
     if st.button('Bestill manuell evaluering', key=f'{namespace}_manual',
-                 disabled=not actor or bool(manual) or bool(settings.get('emergency_stop'))):
+                 disabled=not actor or not has_evidence or bool(manual) or bool(settings.get('emergency_stop'))):
         request_manual(service, actor)
         st.rerun()
 
