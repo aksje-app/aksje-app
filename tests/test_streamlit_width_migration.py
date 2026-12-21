@@ -1,7 +1,7 @@
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-FILES=('ui_library/shell.py','preview_superfund.py','pages/superfund.py',
+FILES=('ui_library/shell.py','pages/superfund.py',
        'superfund_portfolio_overview.py','public_report_ui.py',
        'pages/super_portfolio.py','quality_valuation_ui.py',
        'superfund_presentation.py')
