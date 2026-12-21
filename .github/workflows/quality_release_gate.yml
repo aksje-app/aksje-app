@@ -233,9 +233,14 @@ jobs:
           git merge-base "origin/$BASE_REF" HEAD >/dev/null
           git diff --name-only "origin/$BASE_REF"...HEAD > dist/changed_files_all.txt
 
-          grep -E '(\.py$|^render(-learning-shadow|-diagnostic-retention)?\.yaml$|^services/learning_quarantine_20261109\.json$)' dist/changed_files_all.txt \
-            | grep -vE '^(tests/|scripts/verify_|\.github/)' \
-            > dist/changed_files_delta.txt || true
+          deployable_files() {
+            grep -E '(\.py$|^render(-learning-shadow|-diagnostic-retention)?\.yaml$|^services/learning_quarantine_20261109\.json$)' \
+              | grep -vE '^(tests/|scripts/verify_|\.github/)' || true
+          }
+          git diff --no-renames --diff-filter=d --name-only "origin/$BASE_REF"...HEAD \
+            | deployable_files > dist/changed_files_delta.txt
+          git diff --no-renames --diff-filter=D --name-only "origin/$BASE_REF"...HEAD \
+            | deployable_files > dist/removed_files_delta.txt
 
           while IFS= read -r file; do
             [ -z "$file" ] && continue
@@ -243,7 +248,11 @@ jobs:
             cp "$file" "delta_root/$file"
           done < dist/changed_files_delta.txt
 
-          if [ ! -s dist/changed_files_delta.txt ]; then
+          if [ -s dist/removed_files_delta.txt ]; then
+            cp dist/removed_files_delta.txt delta_root/DELETE_FILES.txt
+          fi
+
+          if [ ! -s dist/changed_files_delta.txt ] && [ ! -s dist/removed_files_delta.txt ]; then
             # A tests/docs-only PR is valid: ship an explicit no-code-change
             # marker rather than failing zip with "Nothing to do".
             printf '%s\n' 'No deployable Python or render.yaml files changed.' > delta_root/NO_DEPLOYABLE_CHANGES.txt
@@ -258,6 +267,8 @@ jobs:
 
           echo "Clean DELTA files:"
           cat dist/changed_files_delta.txt
+          echo "Files to remove when applying DELTA:"
+          cat dist/removed_files_delta.txt
       - name: Summarise release candidate
         shell: bash
         run: |
@@ -286,5 +297,6 @@ jobs:
           path: |
             dist/*_DELTA.zip
             dist/changed_files_delta.txt
+            dist/removed_files_delta.txt
             dist/SHA256SUMS_*.txt
           if-no-files-found: error
