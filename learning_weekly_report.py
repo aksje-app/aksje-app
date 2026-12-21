@@ -75,6 +75,10 @@ def deliver(service, *, now=None):
         return {'status': 'EXPIRED'}
     key = ROOT + 'delivery/' + week + '.json'
     record = service.read_json(key)
+    if run.get('input_sessions') == 0 and not run.get('datasets'):
+        if record and record.get('state') in {'SENT', 'ALREADY_NOTIFIED'}:
+            return record
+        return {'status': 'WAITING_FOR_EVIDENCE'}
     if not record:
         legacy = next((row for row in load_weekly_reports() if row.get('week_key') == week), None)
         record = {'report_id': 'L2-' + week, 'public_pdf_name': f'Learning_2_{week}.pdf',

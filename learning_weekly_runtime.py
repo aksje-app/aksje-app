@@ -73,6 +73,14 @@ def request_manual(service, actor):
     return service.mutate_json(STATE, request, default={})['manual']
 
 
+def evaluation_inputs(service):
+    datasets = service.read_json(INPUTS, {})
+    if not isinstance(datasets, dict):
+        return {}
+    return {parameter: key for parameter, key in datasets.items()
+            if parameter in PARAMETERS and isinstance(key, str) and key.startswith(ROOT + 'evidence/')}
+
+
 def production_profile(service):
     from app_version import AUTONOMY_STRATEGY_VERSION_ID
     from services.production_routing import strategy_settings
@@ -218,6 +226,9 @@ def run(service, *, now=None, deadline=45):
     if checkpoint.get('status') == 'RUNNING' and checkpoint.get('kind') == 'WEEKLY' and checkpoint['id'] != week:
         _state_update(service, job={**checkpoint, 'status': 'EXPIRED'})
         checkpoint = {}
+    if checkpoint.get('status') == 'RUNNING' and not checkpoint.get('datasets'):
+        _state_update(service, job={**checkpoint, 'status': 'WAITING_FOR_EVIDENCE'})
+        checkpoint = {}
     if checkpoint.get('status') != 'RUNNING':
         settings = service.read_json('controlled_learning/state.json', {}) or {}
         manual = state.get('manual')
@@ -226,11 +237,14 @@ def run(service, *, now=None, deadline=45):
         weekly_due = automated and last.get('id') != week and now <= due + CATCHUP
         if settings.get('emergency_stop') or (not weekly_due and not manual):
             return {'status': 'NOT_DUE', 'next_due': next_due.isoformat()}
+        datasets = evaluation_inputs(service)
+        if not datasets:
+            return {'status': 'WAITING_FOR_EVIDENCE', 'next_due': next_due.isoformat()}
         config, strategy = production_profile(service)
         checkpoint = {'id': week if weekly_due else 'MANUAL-' + manual['requested_at'],
                       'kind': 'WEEKLY' if weekly_due else 'MANUAL', 'status': 'RUNNING',
                       'started_at': now.isoformat(), 'config': config, 'strategy_id': strategy,
-                      'datasets': service.read_json(INPUTS, {}) or {}, 'rows': {},
+                      'datasets': datasets, 'rows': {},
                       'next_due': next_due.isoformat()}
         _state_update(service, job=checkpoint)
     config, strategy = (checkpoint['config'], checkpoint['strategy_id']) if checkpoint['started_at'] == now.isoformat() else production_profile(service)
@@ -245,7 +259,7 @@ def run(service, *, now=None, deadline=45):
     from learning_source_intake import active_campaign
     campaign = active_campaign(service)
     for parameter in PARAMETERS:
-        if parameter in checkpoint['rows']:
+        if parameter in checkpoint['rows'] or not checkpoint['datasets'].get(parameter):
             continue
         if monotonic() - started >= deadline:
             return {'status': 'CHECKPOINTED', 'completed': len(checkpoint['rows'])}

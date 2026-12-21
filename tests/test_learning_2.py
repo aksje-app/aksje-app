@@ -51,9 +51,9 @@ def test_learning_screen_explains_completed_evaluation_without_pairs(monkeypatch
     ).run()
 
     assert not app.exception
-    assert 'Siste evaluering fullført · ingen parvise økter å vurdere' in [item.value for item in app.info]
+    assert 'Parametertesting venter på registrerte data for parvise sammenligninger.' in [item.value for item in app.info]
     captions = [item.value for item in app.caption]
-    assert 'Sist fullført 13.12.2026 09:00 (Europe/Oslo)' in captions
+    assert not any(caption.startswith('Sist fullført') for caption in captions)
     assert any('ingen aktiv kildekampanje' in caption for caption in captions)
     assert len(app.selectbox[0].options) == len(PARAMETERS)
     share = next(panel for panel in app.expander if panel.label == 'Kopier rapportlenke')
@@ -119,13 +119,70 @@ def test_paired_results_require_holdout_sensitivity_and_later_shadow():
     assert evaluate(flat, flat, frozen_at=freeze, now=review_at)['status'] == 'INGEN DOKUMENTERT FORBEDRING'
 
 
-def test_independent_catchup_and_manual_resume(tmp_path, monkeypatch):
+def register_test_evidence(service, monkeypatch):
     import learning_weekly_runtime as runtime
     from autonomous_portfolio import AutonomousParameters
-    monkeypatch.setenv('APP_RUNTIME_ROOT', str(tmp_path))
-    service = StorageService(tmp_path, mode='local', database_url='')
+
     config = asdict(AutonomousParameters())
     monkeypatch.setattr(runtime, 'production_profile', lambda _: (config, 'strategy'))
+    parameter = 'minimum_investment_score'
+    fingerprint = checksum(config)
+    paired = [{**row, 'config_sha256': fingerprint} for row in rows(1)]
+    runtime.register_evidence_locked(service, parameter, {
+        'parameter': parameter, 'contract': CONTRACT, 'strategy_id': 'strategy',
+        'config_sha256': fingerprint, 'values': PARAMETERS[parameter].candidates(config[parameter]),
+        'frozen_at': NOW.isoformat(), 'rows': paired, 'sensitivity': paired,
+    })
+
+
+def test_empty_weekly_and_manual_requests_wait_without_report(tmp_path, monkeypatch):
+    import learning_weekly_runtime as runtime
+
+    service = StorageService(tmp_path, mode='local', database_url='')
+    monkeypatch.setattr(runtime, 'production_profile', lambda _: pytest.fail('Empty evaluation loads production profile'))
+    previous = {'id': '2026-W49', 'input_sessions': 0}
+    week, _, _ = scheduled_slot(NOW)
+    state = {'latest': previous, 'manual': {'requested_at': NOW.isoformat()},
+             'job': {'status': 'RUNNING', 'id': week, 'kind': 'WEEKLY', 'datasets': {}}}
+    service.write_json(STATE, state)
+
+    assert run(service, now=NOW)['status'] == 'WAITING_FOR_EVIDENCE'
+    saved = service.read_json(STATE)
+    assert saved['job']['status'] == 'WAITING_FOR_EVIDENCE'
+    assert saved['latest'] == previous
+    assert saved['manual'] == state['manual']
+    assert 'last_weekly' not in saved
+    assert service.read_json(f'{ROOT}runs/{week}.json') is None
+    assert run(service, now=NOW + timedelta(minutes=30))['status'] == 'WAITING_FOR_EVIDENCE'
+    assert service.read_json(STATE) == saved
+    register_test_evidence(service, monkeypatch)
+    assert run(service, now=NOW + timedelta(minutes=30))['status'] == 'COMPLETED'
+
+
+def test_pending_legacy_empty_report_is_not_sent(tmp_path, monkeypatch):
+    import notifier
+    import public_report_store
+    from learning_weekly_report import deliver
+
+    service = StorageService(tmp_path, mode='local', database_url='')
+    week, _, _ = scheduled_slot(NOW)
+    key = f'{ROOT}runs/{week}.json'
+    service.write_json(STATE, {'last_weekly': {'id': week, 'key': key}})
+    service.write_json(key, {'completed_at': NOW.isoformat(), 'input_sessions': 0, 'datasets': {}})
+    monkeypatch.setattr(notifier, 'send_pushover_alert', lambda *a, **k: pytest.fail('Empty report notification'))
+    monkeypatch.setattr(public_report_store, 'publish_durable_pdf', lambda *a, **k: pytest.fail('Empty report PDF'))
+
+    assert deliver(service, now=NOW)['status'] == 'WAITING_FOR_EVIDENCE'
+    delivery_key = f'{ROOT}delivery/{week}.json'
+    assert service.read_json(delivery_key) is None
+    service.write_json(delivery_key, {'state': 'SENT'})
+    assert deliver(service, now=NOW)['state'] == 'SENT'
+
+
+def test_independent_catchup_and_manual_resume(tmp_path, monkeypatch):
+    monkeypatch.setenv('APP_RUNTIME_ROOT', str(tmp_path))
+    service = StorageService(tmp_path, mode='local', database_url='')
+    register_test_evidence(service, monkeypatch)
     monday = NOW + timedelta(days=1)
     assert scheduled_slot(monday)[0] == scheduled_slot(NOW)[0]
     with worker_lock(service) as first:
@@ -140,6 +197,7 @@ def test_independent_catchup_and_manual_resume(tmp_path, monkeypatch):
     state = service.read_json(STATE)
     assert state['latest']['rows']['minimum_investment_score']['before'] == 73
     assert state['latest']['rows']['minimum_investment_score']['status'] == 'MANGLER DATAGRUNNLAG'
+    assert set(state['latest']['rows']) & PARAMETERS.keys() == {'minimum_investment_score'}
     assert 'manual' not in state
     assert service.read_json('autonomous_portfolio/parameters.json') is None
 
@@ -150,10 +208,9 @@ def test_independent_catchup_and_manual_resume(tmp_path, monkeypatch):
 ])
 def test_weekly_resume_preserves_growth_projection_for_large_changes(tmp_path, monkeypatch, change, projection):
     import learning_weekly_runtime as runtime
-    from autonomous_portfolio import AutonomousParameters
 
     service = StorageService(tmp_path, mode='local', database_url='')
-    monkeypatch.setattr(runtime, 'production_profile', lambda _: (asdict(AutonomousParameters()), 'strategy'))
+    register_test_evidence(service, monkeypatch)
     previous_bytes = 2_800_000_000
     service.write_json(STATE, {'database': {
         'database_bytes': previous_bytes, 'measured_at': (NOW - timedelta(days=7)).isoformat(),
@@ -172,13 +229,11 @@ def test_weekly_resume_preserves_growth_projection_for_large_changes(tmp_path, m
 
 def test_weekly_pdf_notification_is_sent_once(tmp_path, monkeypatch):
     import learning_observation_engine as legacy
-    import learning_weekly_runtime as runtime
     import notifier
     import public_report_store
-    from autonomous_portfolio import AutonomousParameters
     from learning_weekly_report import deliver
     service = StorageService(tmp_path, mode='local', database_url='')
-    monkeypatch.setattr(runtime, 'production_profile', lambda _: (asdict(AutonomousParameters()), 'strategy'))
+    register_test_evidence(service, monkeypatch)
     monkeypatch.setattr(legacy, 'load_weekly_reports', lambda: [])
     published, sent = [], []
     monkeypatch.setattr(public_report_store, 'publish_durable_pdf', lambda record, data, **kwargs: published.append(data))
@@ -388,13 +443,11 @@ def test_source_packet_rejects_lookahead_and_missing_cycles(monkeypatch):
 
 def test_weekly_cutover_reuses_a_delivered_legacy_report(tmp_path, monkeypatch):
     import learning_observation_engine as legacy
-    import learning_weekly_runtime as runtime
     import notifier
     import public_report_store
-    from autonomous_portfolio import AutonomousParameters
     from learning_weekly_report import deliver
     service = StorageService(tmp_path, mode='local', database_url='')
-    monkeypatch.setattr(runtime, 'production_profile', lambda _: (asdict(AutonomousParameters()), 'strategy'))
+    register_test_evidence(service, monkeypatch)
     run(service, now=NOW)
     week = scheduled_slot(NOW)[0]
     monkeypatch.setattr(legacy, 'load_weekly_reports', lambda: [
