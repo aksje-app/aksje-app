@@ -222,7 +222,7 @@ def test_closed_result_collection_runs_when_weekday_observations_are_not_due(mon
     assert store[engine.STATE_KEY]['closed_positions']['status']=='COMPLETED'
 
 
-def test_daily_message_shows_closed_results_without_losing_three_streams(monkeypatch):
+def test_daily_receipt_keeps_closed_results_and_streams_off_the_push_message(monkeypatch):
     from test_shadow_guard_schedule import report
     from services import shadow_daily_guard as guard
     row=report(NOW)
@@ -233,10 +233,12 @@ def test_daily_message_shows_closed_results_without_losing_three_streams(monkeyp
     monkeypatch.setattr(guard,'write_json',lambda *a:None)
     calls=[]
     monkeypatch.setattr('notifier.send_pushover_alert',lambda message,**kw:(calls.append(message) or (True,'HTTP 200')))
-    assert guard.send_daily_if_due(now=NOW)['sent'] is True
+    receipt = guard.send_daily_if_due(now=NOW)
+    assert receipt['sent'] is True
     assert len(calls[0])<=1024
-    assert '129/129' in calls[0] and '-0.88 pp før kostnader' in calls[0]
-    assert all(name in calls[0] for name in ('Autonomi:','Superporteføljen:','Aksjeunivers:','NOT_VALIDATED'))
+    assert receipt['learning_progress']['closed_position_results']['measured'] == 129
+    assert receipt['learning_progress']['replay_streams'] == row['learning_progress']['replay_streams']
+    assert '-0.88' not in calls[0] and 'NOT_VALIDATED' not in calls[0]
 
 
 def test_provider_series_are_frozen_once_per_day_without_repeated_downloads(monkeypatch):

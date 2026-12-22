@@ -1,7 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from services.shadow_daily_guard import evaluate, send_daily_if_due
+from services.learning_measurement_audit import KEY as AUDIT
 
 
 def test_guard_does_not_mark_missing_evaluations_green():
@@ -31,8 +32,46 @@ def test_daily_monitoring_continues_after_original_seven_day_window():
     ), patch("services.shadow_daily_guard.write_json") as writer:
         result = send_daily_if_due(now=now)
     assert result["delivery_status"] == "SENT"
-    assert "Autonomi: 12 rammer; sist 23.10.2026" in sender.call_args.args[0]
+    assert "venter på første kontroll" in sender.call_args.args[0]
     assert writer.call_args.args[2]["2026-10-24"]["sent"] is True
+
+
+def test_daily_message_uses_production_audit_and_withholds_pooled_return():
+    now = datetime(2026, 12, 22, 11, 8, tzinfo=timezone.utc)
+    data = {AUDIT: {'latest': {
+        'status': 'UFULLSTENDIG', 'checked_at': '2026-12-22T03:07:27+00:00',
+        'horizons': {'1': {'checked': 98}, '5': {'checked': 96, 'missing': 1},
+                     '20': {'checked': 82, 'missing': 1}, '60': {}},
+        'coverage': {'missing_source_labels': 276}, 'errors': {},
+        'checked_pairs_20d': 0, 'registered_parameter_inputs': 0,
+    }}, 'controlled_learning/acceptance_latest.json': {
+        'strategy_readiness': 'VALIDATED', 'evaluated_at': now.isoformat(),
+    }}
+    events = [{'at': now.isoformat(), 'event': 'OBSERVATIONS_REGISTERED', 'created': 1},
+              {'at': now.isoformat(), 'event': 'OUTCOMES_EVALUATED', 'updated': 2}]
+    progress = {'acceptance_fresh': True, 'measured_shadow_horizons': [
+        {'horizon_days': day, 'measured_count': count, 'mean_return_pct': 6.47,
+         'mean_excess_return_pct': 4.31} for day, count in [(1, 98), (5, 96), (20, 82), (60, 0)]]}
+    with patch('services.shadow_daily_guard.read_json', side_effect=lambda k, p, d: data.get(k, d)), \
+         patch('services.shadow_daily_guard.read_events', return_value=events), \
+         patch('services.learning_progress.snapshot', return_value=progress), \
+         patch('services.shadow_daily_guard.write_json'), \
+         patch('notifier.send_pushover_alert', return_value=(True, 'HTTP 200')) as sender:
+        result = send_daily_if_due(now=now)
+        text = sender.call_args.args[0]
+        assert result['status'] == 'GUL' and result['sent']
+        assert text.startswith('Drift · ingen manglende kjøringer.\n\nDatakontroll 22.12.2026 · ufullstendig')
+        assert '276 målinger etterprøvd · 2 forfalte mangler' in text
+        assert '276 mangler full instrumentmerking' in text
+        assert '0 dokumenterte kontrollpar. For tidlig å vurdere aksjeutvalget.' in text
+        assert 'venter på registrerte datakilder' in text
+        assert 'Nye observasjoner 1 · Nye målinger 2' in text and '98/96/82/0' in text
+        assert '+4.31' not in text and len(text) < 900
+
+        outdated = send_daily_if_due(now=now + timedelta(days=5))
+        assert not outdated['measurement_audit']['fresh']
+        assert 'utdatert' in sender.call_args.args[0]
+        assert '276 målinger etterprøvd' not in sender.call_args.args[0]
 
 
 def test_successful_delivery_records_receipt():
