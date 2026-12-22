@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import pytest
 from test_revision_trade_postgres import pg
 
@@ -247,3 +247,67 @@ def test_headline_buy_performance_does_not_include_controls_or_moderate_referenc
     assert result['separate_results']['signal_20d_excess_return_pct']==10.
     assert result['separate_results']['signal_20d_count']==1
     assert result['separate_results']['signal_scope']=='STRICT_ONLY'
+
+
+def test_observations_roundtrip_to_audited_pairs_on_postgres(pg, monkeypatch, tmp_path):
+    import durable_runtime
+    import learning_observation_engine as engine
+    from services import storage_service
+    from services.learning_measurement_audit import KEY, SOURCE, audit, run_due
+
+    monkeypatch.setattr(durable_runtime, 'get_storage_service', lambda: pg)
+    monkeypatch.setattr(storage_service, 'get_storage_service', lambda: pg)
+    monkeypatch.setattr(durable_runtime, 'mirror_json', lambda *args: None)
+    for name in ('OBSERVATIONS_PATH', 'STATE_PATH', 'AUDIT_PATH'):
+        monkeypatch.setattr(engine, name, tmp_path / name)
+    candidates = [
+        {**signal('A.OL'), 'sector': 'Energi'},
+        {**signal('B.OL', 'OBSERVE'), 'sector': 'Energi', 'investment_score': 61},
+        {**signal('C.OL', 'OBSERVE'), 'sector': 'Finans', 'investment_score': 66},
+    ]
+    registration_time = datetime(2026, 11, 9, 14, tzinfo=timezone.utc)
+    added = engine.register_report_observations(run(candidates=candidates), now=registration_time)
+    assert added['created_by_group']['MATCHED_CONTROL'] == 1
+    observations = pg.read_json(SOURCE)
+    assert {row['ticker'] for row in observations} == {'A.OL', 'B.OL'}
+    target, control = observations
+    assert control['matched_observation_id'] == target['observation_id']
+    assert engine.register_report_observations(run(candidates=candidates), now=registration_time)['created'] == 0
+
+    days = ['2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13', '2026-11-16']
+    prices = {
+        ticker: [{**bar(day, 100., close), 'source_ticker': ticker}
+                 for day in days]
+        for ticker, close in [('A.OL', 110.), ('B.OL', 95.), ('OSEBX.OL', 102.)]
+    }
+    now = datetime(2026, 11, 16, 18, tzinfo=timezone.utc)
+    engine.evaluate_observations(lambda *args: prices, now=now)
+    stored = pg.read_json(SOURCE)
+    assert stored[0]['horizon_measurements']['5']['excess_return_pct'] == 8.
+    assert stored[1]['horizon_measurements']['5']['excess_return_pct'] == -7.
+    checked = run_due(pg, now=now)
+    assert checked['status'] == 'BESTÅTT'
+    assert checked['horizons']['5']['checked'] == 2
+    assert checked['coverage']['source_labelled'] == 4
+    assert pg.read_json(SOURCE) == stored
+    assert run_due(pg, now=now + timedelta(minutes=30))['status'] == 'NOT_DUE'
+    assert run_due(pg, now=now + timedelta(days=1))['status'] == 'NOT_DUE'
+    assert run_due(pg, now=now + timedelta(days=2))['status'] == 'BESTÅTT'
+    assert len(pg.read_json(KEY)['history']) == 2
+    assert pg.read_json(SOURCE) == stored
+
+    invalid = deepcopy(stored)
+    invalid[0]['horizon_measurements']['5']['market_date'] = '2026-11-13'
+    assert audit(invalid, now=now)['status'] == 'AVVIK'
+    invalid = deepcopy(stored)
+    invalid[0]['horizon_measurements']['5']['source_basis']['stock_adjusted_exit_close'] += 50
+    assert audit(invalid, now=now)['status'] == 'AVVIK'
+
+
+def test_wrong_benchmark_cannot_produce_excess_return():
+    from services.learning_signal_measurement import measure
+    row = {'ticker': 'A.OL', 'market': 'NORGE', 'entry_at': '2026-11-09T13:00:00+00:00'}
+    result = measure(row, [{**bar('2026-11-10', 100, 110), 'source_ticker': 'A.OL'}],
+                     [{**bar('2026-11-10', 200, 250), 'source_ticker': '^GSPC'}], now=AT)
+    assert result['horizon_measurements']['1']['return_pct'] == 10.
+    assert result['horizon_measurements']['1']['excess_return_pct'] is None

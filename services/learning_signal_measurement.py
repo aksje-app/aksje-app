@@ -58,7 +58,10 @@ def measure(row, stock, benchmark, *, now, previous=None, cost_contract=None):
             raise ValueError('Adjusted series instrument identity mismatch')
         stock_open = positive(entry['open'])
         curve = [100*positive(stock_by_date[d]['close'])/stock_open for d in expected]
-        comparable = bool(BENCHMARKS[row['market']] and entry_day in bench_by_date
+        expected_benchmark = BENCHMARKS[row['market']]
+        wrong_benchmark = any(bench_by_date[d].get('source_ticker') not in (None, expected_benchmark)
+                              for d in expected if d in bench_by_date)
+        comparable = bool(expected_benchmark and not wrong_benchmark and entry_day in bench_by_date
                           and bench_by_date[entry_day].get('return_basis')==RETURN_BASIS)
         bench_open = positive(bench_by_date[entry_day]['open']) if comparable else None
         bench_curve = [100*positive(bench_by_date[d]['close'])/bench_open
@@ -85,6 +88,10 @@ def measure(row, stock, benchmark, *, now, previous=None, cost_contract=None):
                     'stock_adjusted_exit_close':positive(stock_by_date[expected[horizon-1]]['close']),
                     'benchmark_adjusted_entry_open':bench_open,
                     'benchmark_adjusted_exit_close':positive(bench_by_date[expected[horizon-1]]['close']) if paired else None,
+                                'stock_entry_ticker':entry.get('source_ticker'),
+                                'stock_exit_ticker':stock_by_date[expected[horizon-1]].get('source_ticker'),
+                                'benchmark_entry_ticker':bench_by_date[entry_day].get('source_ticker') if paired else None,
+                                'benchmark_exit_ticker':bench_by_date[expected[horizon-1]].get('source_ticker') if paired else None,
                     'exit_session_close_at':completed[horizon-1][2].isoformat()},
                 'net_return_pct':None,'net_status':'NOT_MODELLED_NO_EXECUTION_FX_COST_LEDGER',
             }
