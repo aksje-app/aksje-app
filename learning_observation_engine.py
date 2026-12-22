@@ -200,20 +200,19 @@ def _eligible(row: Mapping[str, Any]) -> bool:
                 and str(row.get("coverage_role") or "").upper() != "PORTFOLIO_ONLY_EXISTING_POSITION")
 
 
-def _matched_controls(recommended: Sequence[Mapping[str, Any]], pool: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    remaining = list(pool); selected: list[Mapping[str, Any]] = []
-    for target in sorted(recommended, key=_score, reverse=True):
-        if not remaining:
-            break
-        target_market = _market(target.get("market") or target.get("country"), str(target.get("ticker") or ""))
-        target_sector = str(target.get("sector") or "Ukjent")
-        choice = min(remaining, key=lambda row: (
-            _market(row.get("market") or row.get("country"), str(row.get("ticker") or "")) != target_market,
-            str(row.get("sector") or "Ukjent") != target_sector,
-            abs(_score(row) - _score(target)), str(row.get("ticker") or "")))
-        selected.append(choice); remaining.remove(choice)
-    selected.extend(sorted(remaining, key=lambda row: (-_score(row), str(row.get("ticker") or ""))))
-    return selected
+def _matched_controls(selected, pool):
+    remaining = {str(row['ticker']).strip().upper(): row for row in pool}
+    for target in selected:
+        sector = target['sector'].strip().casefold()
+        if sector in {'', 'ukjent', 'unknown', 'n/a'}:
+            continue
+        eligible = [row for ticker, row in remaining.items()
+                    if _market(row.get('market') or row.get('country'), ticker) == target['market']
+                    and str(row.get('sector') or '').strip().casefold() == sector]
+        if eligible:
+            choice = min(eligible, key=lambda row: (abs(_score(row) - target['decision_snapshot']['score']), str(row['ticker'])))
+            remaining.pop(str(choice['ticker']).strip().upper())
+            yield choice, target['observation_id']
 
 
 def register_report_observations(
@@ -237,29 +236,35 @@ def register_report_observations(
     for row in active:
         active_by_group[str(row.get("group") or "UNKNOWN").upper()] += 1
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    pool: list[Mapping[str, Any]] = []; recommended: list[Mapping[str, Any]] = []
+    pool: list[Mapping[str, Any]] = []
     for candidate in candidates:
         group = _decision_group(candidate, threshold)
         if group not in {"STRICT", "MODERATE"}:
             pool.append(candidate)
         if group != "CONTROL_POOL":
             grouped[group].append(candidate)
-            if group in {"STRICT", "MODERATE"}:
-                recommended.append(candidate)
-    grouped["MATCHED_CONTROL"] = _matched_controls(recommended, pool)
     created: list[dict[str, Any]] = []
+    created_tickers: set[str] = set()
+    existing_ids = {row.get("observation_id") for row in rows}
     for group in ("STRICT", "MODERATE", "NEAR_THRESHOLD", "MATCHED_CONTROL"):
         capacity = max(0, GROUP_TARGETS[group] - active_by_group[group])
-        for candidate in sorted(grouped[group], key=lambda row: (-_score(row), str(row.get("ticker") or ""))):
+        if group == 'MATCHED_CONTROL':
+            available = [row for row in pool if str(row['ticker']).strip().upper() not in created_tickers
+                         and (str(row['ticker']).strip().upper(), group) not in active_pairs]
+            choices = _matched_controls([row for row in created if row['group'] in {'STRICT', 'MODERATE'}], available)
+        else:
+            choices = ((row, None) for row in sorted(grouped[group], key=lambda row: (-_score(row), str(row['ticker']))))
+        for candidate, matched_id in choices:
             if capacity <= 0 or len(active) + len(created) >= MAX_ACTIVE_OBSERVATIONS:
                 break
-            ticker = str(candidate.get("ticker") or "").upper()
-            if (ticker,group) in active_pairs or any(str(row.get("ticker") or "").upper() == ticker for row in created):
+            ticker = str(candidate['ticker']).strip().upper()
+            observation_id = f"LOW2-{report_id}-{ticker}-{group}"
+            if (ticker,group) in active_pairs or ticker in created_tickers or observation_id in existing_ids:
                 continue
             snapshot = _frozen_snapshot(candidate, group=group, report_id=report_id, created_at=created_at)
-            created.append({
+            observation = {
                 "schema_version": SCHEMA_VERSION, "engine_version": ENGINE_VERSION,
-                "observation_id": f"LOW2-{report_id}-{ticker}-{group}", "ticker": ticker,
+                "observation_id": observation_id, "ticker": ticker,
                 "market": snapshot["market"], "sector": snapshot["sector"], "strategy": snapshot["strategy"],
                 "group": group, "benchmark_ticker": SIGNAL_BENCHMARKS[snapshot["market"]],
                 "registered_at": _now_iso(now), "entry_at": run.get('signal_available_at') or created_at,
@@ -270,7 +275,11 @@ def register_report_observations(
                 "status": "ACTIVE", "decision_snapshot": snapshot, "horizon_measurements": {},
                 "daily_marks": [], "source_health": {"status": "PENDING"},
                 "production_applied": False, "trade_authorized": False,
-            })
+            }
+            if matched_id:
+                observation['matched_observation_id'] = matched_id
+            created.append(observation)
+            created_tickers.add(ticker)
             capacity -= 1
     if created and commit:
         save_observations(created + rows)
@@ -469,6 +478,32 @@ def _factor_attribution(observations: Sequence[Mapping[str, Any]], horizon: int 
     return sorted(result, key=lambda row: abs(row.get("correlation_with_20d_excess") or 0), reverse=True)
 
 
+def matched_pairs(observations):
+    from collections import Counter
+
+    ids = Counter(row.get('observation_id') for row in observations)
+    selected = {row['observation_id']: row for row in observations
+                if row.get('observation_id') and ids[row['observation_id']] == 1
+                and row.get('group') in {'STRICT', 'MODERATE'}}
+    controls = [row for row in observations if row.get('group') == 'MATCHED_CONTROL']
+    links = Counter(row.get('matched_observation_id') for row in controls)
+    for control in controls:
+        link = control.get('matched_observation_id')
+        target = selected.get(link)
+        if not target or links[link] != 1 or not control.get('observation_id') or ids[control['observation_id']] != 1:
+            continue
+        sector = str(target.get('sector') or '').strip().casefold()
+        source_id = (target.get('decision_snapshot') or {}).get('source_report_id')
+        if (sector in {'', 'ukjent', 'unknown', 'n/a'} or not source_id or not target.get('entry_at')
+                or not target.get('market') or not target.get('ticker') or not control.get('ticker')
+                or target['ticker'] == control['ticker'] or target['market'] != control.get('market')
+                or sector != str(control.get('sector') or '').strip().casefold()
+                or target['entry_at'] != control.get('entry_at')
+                or source_id != (control.get('decision_snapshot') or {}).get('source_report_id')):
+            continue
+        yield target, control
+
+
 def build_weekly_analysis(rows: Sequence[Mapping[str, Any]] | None = None, *, now: datetime | None = None) -> dict[str, Any]:
     from services.learning_position_outcomes import SUMMARY as closed_results_key, report_view
     from services.learning_cost_reference import summarize as summarize_cost_reference
@@ -533,18 +568,19 @@ def build_weekly_analysis(rows: Sequence[Mapping[str, Any]] | None = None, *, no
     selected_20: list[float] = []
     control_20: list[float] = []
     missed_winners: list[dict[str, Any]] = []
-    for row in observations:
-        measurement = ((row.get("horizon_measurements") or {}).get("20") or {}) if isinstance(row.get("horizon_measurements"), Mapping) else {}
-        excess = _number(measurement.get("excess_return_pct"))
-        if excess is None:
+    for target, control in matched_pairs(observations):
+        target_reading = (target.get('horizon_measurements') or {}).get('20') or {}
+        control_reading = (control.get('horizon_measurements') or {}).get('20') or {}
+        target_excess = _number(target_reading.get('excess_return_pct'))
+        control_excess = _number(control_reading.get('excess_return_pct'))
+        if (target_excess is None or control_excess is None or not target_reading.get('market_date')
+                or target_reading['market_date'] != control_reading.get('market_date')):
             continue
-        if str(row.get("group") or "") in {"STRICT", "MODERATE"}:
-            selected_20.append(excess)
-        elif str(row.get("group") or "") == "MATCHED_CONTROL":
-            control_20.append(excess)
-            if excess > 0:
-                missed_winners.append({"ticker": str(row.get("ticker") or ""), "excess_return_pct": round(excess, 4),
-                                       "market": str(row.get("market") or ""), "sector": str(row.get("sector") or "Ukjent")})
+        selected_20.append(target_excess)
+        control_20.append(control_excess)
+        if control_excess > 0:
+            missed_winners.append({'ticker': control['ticker'], 'excess_return_pct': round(control_excess, 4),
+                                   'market': control['market'], 'sector': control['sector']})
     selected_stats = _stats(selected_20); control_stats = _stats(control_20)
     comparable = min(int(selected_stats.get("count") or 0), int(control_stats.get("count") or 0))
     delta = None
@@ -559,7 +595,7 @@ def build_weekly_analysis(rows: Sequence[Mapping[str, Any]] | None = None, *, no
         "factor_attribution": _factor_attribution(observations),
         "causal_claim": False, "production_changed": False,
         "independent_validation": False, "statistical_significance_tested": False,
-        "interpretation": "Beskrivende gruppesnitt; overlappende handler er ikke uavhengige bevis. Ingen dokumentert handelsforbedring.",
+        "interpretation": "Par fra samme signalrapport, marked og sektor. Overlappende kursperioder gir avhengige observasjoner.",
     }
     return {"schema_version": SCHEMA_VERSION, "engine_version": ENGINE_VERSION, "generated_at": _now_iso(now),
             "cohort": ", ".join(sorted({str((row.get("decision_snapshot") or {}).get("program_version") or "UKJENT") for row in observations})) or "INGEN OBSERVASJONER",

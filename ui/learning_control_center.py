@@ -1,5 +1,5 @@
 """Learning 2.0 on the existing Autonomy learning route."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from learning_parameter_registry import PARAMETERS, UPSTREAM
 from learning_weekly_runtime import CATCHUP, ROOT, STATE, evaluation_inputs, production_profile, request_manual, scheduled_slot, shadow_mode
@@ -15,6 +15,8 @@ def render_learning_control_center(namespace='learning', *, service=None):
     from public_report_store import load_public_pdf
     from report_delivery import public_report_url
     from services.storage_service import get_storage_service
+    from services.learning_measurement_audit import KEY as AUDIT, HORIZONS
+    from services.learning_position_outcomes import stamp
     from settings_store import load_settings
 
     service = service or get_storage_service()
@@ -85,6 +87,23 @@ def render_learning_control_center(namespace='learning', *, service=None):
 
     if not campaign:
         st.caption('Kildeinntaket har ingen aktiv kildekampanje for historisk sammenligning og skyggetest.')
+    audit = service.read_json(AUDIT, {}) or {}
+    quality = audit.get('latest') or {}
+    with st.expander('Datakontroll for Shadow-målinger'):
+        if quality:
+            st.write(f'{quality["status"]} · {date_label(quality.get("checked_at"))} · commit {quality.get("commit", "ukjent")[:8]}')
+            if now - stamp(quality['checked_at']) > timedelta(days=4):
+                st.warning('Siste datakontroll er over fire dager gammel.')
+            if quality.get('horizons'):
+                st.table([{'Handelsdager': days, 'Forventet': row.get('due', 0), 'Lagret': row.get('stored', 0),
+                           'Kontrollert': row.get('checked', 0), 'Mangler': row.get('missing', 0)}
+                          for days in HORIZONS for row in [quality['horizons'][str(days)]]])
+                st.caption(f'Kontrollerte 20-dagerspar med benchmark: {quality.get("checked_pairs_20d", 0)}.')
+            for reason, count in quality.get('errors', {}).items():
+                st.write(f'{count} · {reason}')
+            st.caption('Kontrollen bruker lagrede kildepriser og børskalender. Den kjøres mandag, onsdag og fredag.')
+        else:
+            st.info('Første datakontroll venter på Learning-jobben.')
     if automatic_enabled and has_evidence and not settings.get('emergency_stop'):
         if last_weekly.get('id') != week and now <= due + CATCHUP:
             st.caption(f'Ukens automatiske evalueringsvindu åpnet {date_label(due)}')

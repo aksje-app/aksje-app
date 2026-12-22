@@ -85,12 +85,14 @@ def test_selection_control_exposes_missed_value_without_changing_production():
     import learning_observation_engine as engine
     rows = []
     for index in range(10):
-        rows.append({"ticker": f"S{index}", "group": "MODERATE", "status": "ACTIVE", "measurement_policy":engine.SIGNAL_MEASUREMENT_POLICY,
-                     "decision_snapshot": {"score": 75 + index},
-                     "horizon_measurements": {"20": {"return_pct": 0, "benchmark_return_pct": 1, "excess_return_pct": -1}}})
-        rows.append({"ticker": f"C{index}", "group": "MATCHED_CONTROL", "status": "ACTIVE", "measurement_policy":engine.SIGNAL_MEASUREMENT_POLICY,
-                     "decision_snapshot": {"score": 65 + index},
-                     "horizon_measurements": {"20": {"return_pct": 3, "benchmark_return_pct": 1, "excess_return_pct": 2}}})
+        common = {"status": "ACTIVE", "measurement_policy": engine.SIGNAL_MEASUREMENT_POLICY,
+                  "market": "NORGE", "sector": "Energi", "entry_at": "2026-11-09T13:00:00+00:00"}
+        rows.append({**common, "ticker": f"S{index}", "group": "MODERATE", "observation_id": f"S{index}",
+                     "decision_snapshot": {"score": 75 + index, "source_report_id": "R1"},
+                     "horizon_measurements": {"20": {"market_date": "2026-12-07", "return_pct": 0, "benchmark_return_pct": 1, "excess_return_pct": -1}}})
+        rows.append({**common, "ticker": f"C{index}", "group": "MATCHED_CONTROL", "observation_id": f"C{index}",
+                     "matched_observation_id": f"S{index}", "decision_snapshot": {"score": 65 + index, "source_report_id": "R1"},
+                     "horizon_measurements": {"20": {"market_date": "2026-12-07", "return_pct": 3, "benchmark_return_pct": 1, "excess_return_pct": 2}}})
     result = engine.build_weekly_analysis(rows)
     quality = result["selection_quality"]
     assert quality["status"] == "FORELØPIG INGEN MERVERDI"

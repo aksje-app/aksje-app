@@ -34,6 +34,12 @@ def test_learning_screen_explains_completed_evaluation_without_pairs(monkeypatch
                    'completed_comparisons': 0, 'proposals': 0},
         'last_weekly': {'id': week},
     })
+    from services.learning_measurement_audit import KEY as AUDIT, HORIZONS
+    service.write_json(AUDIT, {'latest': {
+        'status': 'UFULLSTENDIG', 'checked_at': NOW.isoformat(), 'commit': 'test-commit',
+        'horizons': {str(day): {'due': 2, 'stored': 1, 'checked': 1, 'missing': 1} for day in HORIZONS},
+        'checked_pairs_20d': 0,
+    }})
     token = 'A' * 43
     service.write_json(f'{ROOT}delivery/{week}.json', {
         'public_report_token': token, 'public_pdf_name': 'learning.pdf', 'state': 'SENT',
@@ -55,6 +61,7 @@ def test_learning_screen_explains_completed_evaluation_without_pairs(monkeypatch
     captions = [item.value for item in app.caption]
     assert not any(caption.startswith('Sist fullført') for caption in captions)
     assert any('ingen aktiv kildekampanje' in caption for caption in captions)
+    assert any('Kontrollerte 20-dagerspar' in caption for caption in captions)
     assert len(app.selectbox[0].options) == len(PARAMETERS)
     share = next(panel for panel in app.expander if panel.label == 'Kopier rapportlenke')
     assert token in share.code[0].value

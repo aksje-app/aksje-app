@@ -1,0 +1,13 @@
+# Datakontroll for Shadow-målinger
+
+Learning-jobben kjører en kontroll ved første oppstart og deretter mandag, onsdag og fredag i norsk tid. Siste resultat og opptil tolv kontroller ligger i `controlled_learning/measurement_audit.json`. Learning 2.0 viser siste kontroll med tidspunkt og commit. Render-loggen inneholder samme resultat fra arbeideren.
+
+Kontrollen går gjennom hele det lagrede observasjonssettet. Den teller karantene og eldre målemetoder separat. For gjeldende metode kontrolleres første børsåpning etter signalet, riktig sluttdato for 1, 5, 20 og 60 handelsdager og at lukkekursen var tilgjengelig ved måling. Kursavkastning, indeksavkastning og meravkastning beregnes på nytt fra lagrede kildepriser. Den viser antall forfalte, lagrede, kontrollerte og manglende målinger per horisont. Manglende indeks eller manglende instrumentmerking i eldre kildepriser gjør kontrollen ufullstendig. Tallene dokumenterer samsvar med lagrede priser og børsøkter. En separat kontroll mot en uavhengig prisleverandør og dokumentert nettoeffekt i NOK krever andre kilder.
+
+En kontrollaksje knyttes til én registrert kjøpskandidat fra samme signalrapport, marked og sektor. Deretter velges den nærmeste på score blant de tilgjengelige kontrollene. Begge utfall må ha samme horisontdato for å inngå i sammenligningen. Tidligere observasjoner uten en lagret kobling er fortsatt med i beskrivende horisontstatistikk. De inngår ikke i beregningen av utvalgets merverdi.
+
+## Reproduserbar kontroll
+
+Release-gaten kjører `tests/test_learning_signal_coverage_basis.py` med isolert PostgreSQL. Testen registrerer et felles signalgrunnlag med en riktig og en feil sektor som mulige kontroller, måler faktiske børsøkter med kjente, syntetiske kurser, leser de lagrede resultatene og regner dem etter. Den forventer +8 og −7 prosentpoeng etter fem handelsdager, påviser endret datostempel og kursgrunnlag, og kontrollerer at repetisjon samme dag ikke oppretter en ny kvittering. En egen test sender inn en serie med feil indeksidentitet og kontrollerer at den ikke gir meravkastning.
+
+`AVVIK` viser målte uoverensstemmelser. `UFULLSTENDIG` viser hull i dekningen. `INGEN_MÅLINGER` viser at kontrollen manglet modne utfall. `KONTROLL_FEILET` krever lesing av Render-loggen. Datakontrollen endrer ingen observasjoner.

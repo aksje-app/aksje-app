@@ -40,9 +40,16 @@ def test_multi_stock_notification_uses_current_price_denominator():
     assert "ikke garantert salgskurs" in message
 
 def test_learning_reports_absolute_excess_and_no_validation_claim():
-    rows = [{"group": group, "measurement_policy":learning.SIGNAL_MEASUREMENT_POLICY, "decision_snapshot": {"program_version": "old"},
-             "horizon_measurements": {"20": {"return_pct": -.4, "excess_return_pct": excess}}}
-            for group, excess in (("MODERATE", 1.5), ("MATCHED_CONTROL", .7)) for _ in range(30)]
+    rows = []
+    for i in range(30):
+        common = {"measurement_policy": learning.SIGNAL_MEASUREMENT_POLICY,
+                  "market": "NORGE", "sector": "Energi", "entry_at": "2026-11-09T13:00:00+00:00",
+                  "decision_snapshot": {"program_version": "old", "source_report_id": "R1"}}
+        for group, excess, ticker in (("MODERATE", 1.5, f"S{i}"), ("MATCHED_CONTROL", .7, f"C{i}")):
+            rows.append({**common, "group": group, "ticker": ticker, "observation_id": ticker,
+                         "matched_observation_id": f"S{i}" if group == "MATCHED_CONTROL" else None,
+                         "horizon_measurements": {"20": {"market_date": "2026-12-07", "return_pct": -.4,
+                                                         "excess_return_pct": excess}}})
     result = learning.build_weekly_analysis(rows)
     assert result["selection_quality"]["status"] == "FORELØPIG POSITIV FORSKJELL"
     assert not result["selection_quality"]["independent_validation"]
@@ -51,6 +58,12 @@ def test_learning_reports_absolute_excess_and_no_validation_claim():
     assert strict["assessment_status"] == "KAN IKKE VURDERES"
     text = "\n".join(p.extract_text() for p in PdfReader(BytesIO(learning.build_weekly_pdf(result))).pages)
     assert "Fullført 60 børsdager" in text and "ikke nødvendigvis positiv" in text
+
+    for row in rows:
+        row.pop('matched_observation_id')
+    unlinked = learning.build_weekly_analysis(rows)
+    assert unlinked['selection_quality']['selected_minus_control_pct_points'] is None
+    assert unlinked['horizons'][2]['return']['count'] == 60
 
 def frames(days=600):
     cfg = asdict(sp.SuperPortfolioConfig())
