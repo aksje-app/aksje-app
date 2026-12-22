@@ -1,4 +1,4 @@
-"""Independent Nasdaq verification of stored US Shadow pairs. No trade or cohort writes."""
+"""Independent verification of stored Shadow pairs. No trade or cohort writes."""
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -12,11 +12,15 @@ from services.learning_signal_coverage import PREFIX as SIGNAL_REPORTS
 
 KEY = 'controlled_learning/independent_verification.json'
 PROVIDER = 'Nasdaq historical trades and dividend history'
+NORDIC_PROVIDER = 'S&P Global Market Intelligence via Stock Analysis'
 BASE = 'https://api.nasdaq.com/api/quote/'
+NORDIC = {'NORGE': ('osl', 'XOSL', '.OL', 'NOK'), 'SVERIGE': ('sto', 'XSTO', '.ST', 'SEK')}
+CURRENCIES = {'USA': 'USD', **{market: info[3] for market, info in NORDIC.items()}}
+METHOD = 'INDEPENDENT_MARKET_PRICE_CHECK_V2'
 POLICY = 'NEXT_COMMON_OPEN_ADJUSTED_PROXY_V2'
 BASIS = 'PROVIDER_ADJUSTED_TOTAL_RETURN_PROXY_V1'
 RETURN_TOLERANCE_PP = Decimal('0.10')
-OPEN_TOLERANCE_USD = Decimal('0.01')
+OPEN_TOLERANCE = Decimal('0.01')
 HORIZONS = ('20', '5', '1', '60')
 MAX_REPORTS = 3
 
@@ -125,6 +129,66 @@ def nasdaq_return(ticker, days):
         raise Unavailable('NASDAQ_FIELDS_UNAVAILABLE') from exc
 
 
+def _stock_analysis_page(url):
+    import requests
+
+    try:
+        response = requests.get(url, timeout=(2, 4))
+        response.raise_for_status()
+        if response.url != url:
+            raise Inconsistent('NORDIC_PROVIDER_SYMBOL_REDIRECT')
+        return response.text
+    except requests.RequestException as exc:
+        raise Unavailable('NORDIC_PROVIDER_UNAVAILABLE') from exc
+
+
+def nordic_return(market, ticker, days):
+    from bs4 import BeautifulSoup
+
+    exchange, _, suffix, currency = NORDIC[market]
+    if not ticker.endswith(suffix):
+        raise Inconsistent('NORDIC_TICKER_MARKET_MISMATCH')
+    symbol = ticker.removesuffix(suffix).replace('-', '.')
+    if not re.fullmatch(r'[A-Z0-9][A-Z0-9.]{0,17}', symbol):
+        raise Unavailable('NORDIC_UNSUPPORTED_SYMBOL')
+    url = f'https://stockanalysis.com/quote/{exchange}/{symbol}/history/'
+    soup = BeautifulSoup(_stock_analysis_page(url), 'html.parser')
+    canonical = soup.find('link', rel='canonical')
+    if not canonical or canonical.get('href') != url:
+        raise Inconsistent('NORDIC_PROVIDER_SYMBOL_MISMATCH')
+    if not soup.find('a', string='S&P Global Market Intelligence'):
+        raise Unavailable('NORDIC_PROVIDER_PROVENANCE_MISSING')
+    currency_tags = soup.find_all(string=re.compile(r'Currency is [A-Z]{3}'))
+    if not any(f'Currency is {currency}' in text for text in currency_tags):
+        raise Inconsistent('NORDIC_PROVIDER_CURRENCY_MISMATCH')
+    table = next((table for table in soup.find_all('table')
+                  if [cell.get_text(strip=True) for cell in table.find_all('th')][:6]
+                  == ['Date', 'Open', 'High', 'Low', 'Close', 'Adj. Close']), None)
+    if table is None:
+        raise Unavailable('NORDIC_HISTORY_FIELDS_MISSING')
+    quotes = {}
+    try:
+        for row in table.find_all('tr'):
+            fields = [cell.get_text(strip=True) for cell in row.find_all('td')]
+            if not fields:
+                continue
+            day = datetime.strptime(fields[0], '%b %d, %Y').date()
+            if day in quotes:
+                raise Inconsistent('DUPLICATE_NORDIC_DATE')
+            if day in days:
+                quotes[day] = (_price(fields[1]), _price(fields[4]), _price(fields[5]))
+    except (IndexError, InvalidOperation) as exc:
+        raise Unavailable('NORDIC_HISTORY_FIELDS_MISSING') from exc
+    if set(quotes) != set(days):
+        raise Unavailable('NORDIC_SESSION_GAP')
+    opening, first_close, first_adjusted = quotes[days[0]]
+    _, closing, last_adjusted = quotes[days[-1]]
+    factor = (last_adjusted / first_adjusted) * (first_close / opening)
+    return {'symbol': symbol, 'entry': str(opening), 'exit': str(closing), 'source_url': url,
+            'first_close': str(first_close), 'first_adjusted_close': str(first_adjusted),
+            'last_adjusted_close': str(last_adjusted), 'return_pct': str((factor - 1) * 100)}
+
+
 def _key(row):
     snapshot = row.get('decision_snapshot') or {}
     return (snapshot.get('source_report_id'), row.get('entry_at'), row.get('market'),
@@ -134,14 +198,16 @@ def _key(row):
 def _options(rows):
     ids = Counter(row.get('observation_id') for row in rows)
     links = Counter(row.get('matched_observation_id') for row in rows if row.get('group') == 'MATCHED_CONTROL')
-    groups = defaultdict(list)
+    groups, singles = defaultdict(list), []
     for row in rows:
         report, signal, market, sector = _key(row)
         if (row.get('measurement_policy') == POLICY and row.get('status') != 'QUARANTINED'
                 and row.get('observation_id') and ids[row['observation_id']] == 1 and row.get('ticker')
-                and report and signal and market and sector not in {'', 'ukjent', 'unknown', 'n/a'}):
-            groups[(report, signal, market, sector)].append(row)
-    prospective, replay, singles = [], [], []
+                and report and signal and market in CURRENCIES):
+            singles.append((row,))
+            if sector not in {'', 'ukjent', 'unknown', 'n/a'}:
+                groups[(report, signal, market, sector)].append(row)
+    prospective, replay = [], []
     for (_, _, market, _), cohort in groups.items():
         selected = {row['observation_id']: row for row in cohort if row.get('group') in {'STRICT', 'MODERATE'}}
         for control in cohort:
@@ -150,12 +216,9 @@ def _options(rows):
                 target = selected[link]
                 if target['ticker'] != control['ticker']:
                     prospective.append((target, control))
-        if market != 'USA':
-            continue
         unlinked = sorted((row for row in cohort if row.get('group') in {'MATCHED_CONTROL', 'NEAR_THRESHOLD'}
                            and not row.get('matched_observation_id')), key=lambda row: row['observation_id'])
         for target in selected.values():
-            singles.append((target,))
             # Pick before consulting prices. This replay never promotes old rows to linked pairs.
             control = next((row for row in unlinked if row['ticker'] != target['ticker']), None)
             if control:
@@ -166,15 +229,16 @@ def _options(rows):
 def _windows(options):
     for horizon in HORIZONS:
         for pair in sorted(options, key=lambda rows: (rows[0]['entry_at'], rows[0]['observation_id']), reverse=True):
-            if pair[0]['market'] == 'USA' and all(horizon in (row.get('horizon_measurements') or {}) for row in pair):
+            if (pair[0]['market'] in CURRENCIES
+                    and all(horizon in (row.get('horizon_measurements') or {}) for row in pair)):
                 yield horizon, pair
 
 
-def trading_window(signal, horizon):
+def trading_window(signal, horizon, market='USA'):
     # Different calendar interface from the app's pandas_market_calendars path.
     import exchange_calendars as xcals
 
-    calendar = xcals.get_calendar('XNYS')
+    calendar = xcals.get_calendar('XNYS' if market == 'USA' else NORDIC[market][1])
     candidates = calendar.sessions_in_range(signal.date(), signal.date() + timedelta(days=110))
     open_sessions = [day for day in candidates if calendar.session_open(day) > signal]
     sessions = open_sessions[:int(horizon)]
@@ -194,6 +258,8 @@ def _source_report(storage, rows, signal):
     if report.get('source_report_id') != report_id:
         raise Inconsistent('SOURCE_REPORT_SIGNAL_MISMATCH')
     target = rows[0]
+    if target['group'] not in {'STRICT', 'MODERATE'}:
+        return 'FROZEN_SIGNAL_SNAPSHOT'
     matches = [row for row in report['signals'] if row.get('ticker') == target['ticker']]
     if (len(matches) != 1 or matches[0].get('group') != target['group']
             or _time(matches[0]['signal_at']) != signal or matches[0].get('is_executed_trade') is not False):
@@ -201,9 +267,39 @@ def _source_report(storage, rows, signal):
     return 'IMMUTABLE_SIGNAL_CENSUS_AND_FROZEN_SNAPSHOTS'
 
 
+def _nok_costs(storage, measures, independent, opening):
+    from services.learning_cost_reference import read_contract
+
+    contract = read_contract(storage.read_json)
+    if not contract or _time(contract['recorded_at']) >= opening:
+        return {'status': 'NO_APPROVED_PRE_ENTRY_COST_CONTRACT'}
+    rate = _number(contract['cost_policy']['components']['model_transaction_cost_nok']['rate_bps']) / 10000
+    outcomes = []
+    for measure, gross_return in zip(measures, independent):
+        outcome = measure.get('cost_reference') or {}
+        if (outcome.get('status') != 'COSTED_REFERENCE_AVAILABLE' or outcome.get('currency') != 'NOK'
+                or outcome.get('contract_sha256') != contract['sha256']):
+            return {'status': 'APP_COST_EVIDENCE_MISSING'}
+        gross = 1 + _number(gross_return) / 100
+        model_return = 100 * (gross * (1 - rate) / (1 + rate) - 1)
+        app_return = _number(outcome['model_return_after_costs_pct'])
+        entry_expected = _price(outcome['entry_gross_nok']) * rate
+        exit_expected = _price(outcome['exit_gross_nok']) * rate
+        matches = (abs(app_return - model_return) <= RETURN_TOLERANCE_PP
+                   and abs(_number(outcome['entry_cost_nok']) - entry_expected) <= Decimal('0.0001')
+                   and abs(_number(outcome['exit_cost_nok']) - exit_expected) <= Decimal('0.0001'))
+        outcomes.append({'model_return_nok_pct': str(round(model_return, 6)), 'app_return_nok_pct': str(app_return),
+                         'matches': matches})
+    return {'status': 'MODEL_COSTS_VERIFIED' if all(row['matches'] for row in outcomes) else 'MODEL_COSTS_DISAGREE',
+            'contract_sha256': contract['sha256'], 'observations': outcomes}
+
+
 def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
     signal = _time(rows[0]['entry_at'])
-    dates, opening, closing = calendar(signal, horizon)
+    market = rows[0]['market']
+    currency_name = CURRENCIES[market]
+    provider = PROVIDER if market == 'USA' else NORDIC_PROVIDER
+    dates, opening, closing = calendar(signal, horizon, market)
     start, end = dates[0].isoformat(), dates[-1].isoformat()
     if closing + timedelta(minutes=15) > now:
         raise Inconsistent('OUTCOME_BEFORE_EXCHANGE_CLOSE')
@@ -218,16 +314,16 @@ def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
                 or str(snapshot.get('sector') or '').strip().casefold() != _key(row)[-1]):
             raise Inconsistent('FROZEN_SIGNAL_MISMATCH')
     provenance = _source_report(storage, rows, signal)
-    checks = []
+    checks, measures = [], []
     for row in rows:
         entry = row['entry_reference']
         measure = row['horizon_measurements'][horizon]
         basis = measure['source_basis']
         labels = (basis.get('stock_entry_ticker'), basis.get('stock_exit_ticker'))
         currency = (row.get('signal_reference') or {}).get('reference_currency')
-        if any(label not in (None, row['ticker']) for label in labels) or currency not in (None, 'USD'):
+        if any(label not in (None, row['ticker']) for label in labels) or currency not in (None, currency_name):
             raise Inconsistent('APP_INSTRUMENT_OR_CURRENCY_MISMATCH')
-        if mode == 'PROSPECTIVE' and (None in labels or currency != 'USD'):
+        if mode == 'PROSPECTIVE' and (None in labels or currency != currency_name):
             raise Inconsistent('APP_INSTRUMENT_OR_CURRENCY_UNDOCUMENTED')
         if (entry['market_date'] != start or measure['market_date'] != end
                 or _time(entry['market_open_at']) != opening or _time(entry['signal_at']) != signal
@@ -236,21 +332,32 @@ def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
                 or measure['horizon_days'] != int(horizon) or measure['return_basis'] != BASIS
                 or entry.get('is_executed_fill') is not False or row.get('trade_authorized') is not False):
             raise Inconsistent('APP_HORIZON_OR_TIME_MISMATCH')
-        independent = prices(row['ticker'], dates)
+        if prices is not None:
+            independent = prices(row['ticker'], dates)
+        elif market == 'USA':
+            independent = nasdaq_return(row['ticker'], dates)
+        else:
+            independent = nordic_return(market, row['ticker'], dates)
         opening_difference = _price(entry['raw_open_reference']) - _price(independent['entry'])
         difference = _number(measure['return_pct']) - _number(independent['return_pct'])
-        checks.append({'ticker': row['ticker'], 'observation_id': row['observation_id'], 'nasdaq': independent,
+        checks.append({'ticker': row['ticker'], 'observation_id': row['observation_id'], 'external_prices': independent,
                        'app_raw_open': entry['raw_open_reference'], 'app_return_pct': measure['return_pct'],
                        'return_difference_pp': str(round(difference, 6)),
                        'within_tolerance': abs(difference) <= RETURN_TOLERANCE_PP
-                       and abs(opening_difference) <= OPEN_TOLERANCE_USD})
+                       and abs(opening_difference) <= OPEN_TOLERANCE})
+        measures.append(measure)
     result = {'mode': mode, 'source_report_id': _key(rows[0])[0], 'signal_provenance': provenance,
-              'market': 'USA', 'sector': _key(rows[0])[-1], 'signal_at': signal.isoformat(),
+              'market': market, 'currency': currency_name, 'provider': provider,
+              'sector': _key(rows[0])[-1], 'signal_at': signal.isoformat(),
               'horizon_days': int(horizon), 'entry_date': start, 'exit_date': end, 'instruments': checks,
               'cost_status': 'NET_NOK_REQUIRES_INDEPENDENT_ENDPOINT_FX_AND_COST_EVIDENCE'}
     if len(checks) == 2:
         result['independent_pair_difference_pp'] = str(round(
-            _number(checks[0]['nasdaq']['return_pct']) - _number(checks[1]['nasdaq']['return_pct']), 6))
+            _number(checks[0]['external_prices']['return_pct']) - _number(checks[1]['external_prices']['return_pct']), 6))
+    if currency_name == 'NOK' and all(check['within_tolerance'] for check in checks):
+        costs = _nok_costs(storage, measures, [check['external_prices']['return_pct'] for check in checks], opening)
+        result['costs'] = costs
+        result['cost_status'] = costs['status']
     if not all(check['within_tolerance'] for check in checks):
         result['status'] = 'PRICE_OR_RETURN_DISAGREEMENT'
     elif mode == 'PROSPECTIVE' and provenance == 'IMMUTABLE_SIGNAL_CENSUS_AND_FROZEN_SNAPSHOTS':
@@ -261,17 +368,18 @@ def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
     return result
 
 
-def verify(storage, *, now, prices=nasdaq_return, calendar=trading_window):
+def verify(storage, *, now, prices=None, calendar=trading_window):
     rows = storage.read_json(SOURCE, [])
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError('Invalid observation storage')
     prospective, replay, singles = _options(rows)
     ready = list(_windows(prospective))
-    summary = {'provider': PROVIDER, 'prospective_pairs': len(prospective),
-               'prospective_us_pairs': sum(pair[0]['market'] == 'USA' for pair in prospective),
-               'prospective_us_20d_pairs': sum(horizon == '20' for horizon, _ in ready),
-               'scope': 'USA_GROSS_USD', 'return_tolerance_pp': str(RETURN_TOLERANCE_PP),
-               'open_tolerance_usd': str(OPEN_TOLERANCE_USD)}
+    summary = {'providers': {'USA': PROVIDER, 'NORGE': NORDIC_PROVIDER, 'SVERIGE': NORDIC_PROVIDER},
+               'prospective_pairs': len(prospective),
+               'prospective_pairs_by_market': dict(Counter(pair[0]['market'] for pair in prospective)),
+               'prospective_20d_pairs': sum(horizon == '20' for horizon, _ in ready),
+               'scope': 'LISTING_CURRENCY_GROSS_AND_DOCUMENTED_NOK_MODEL_COSTS',
+               'return_tolerance_pp': str(RETURN_TOLERANCE_PP), 'opening_tolerance': str(OPEN_TOLERANCE)}
     attempts = []
     options = (('PROSPECTIVE', ready), ('REPLAY', _windows(replay)), ('SINGLE', _windows(singles)))
     for mode, windows in options:
@@ -289,7 +397,7 @@ def verify(storage, *, now, prices=nasdaq_return, calendar=trading_window):
                           'reason': str(exc) if isinstance(exc, Inconsistent) else type(exc).__name__,
                           'horizon_days': int(horizon), 'tickers': [row['ticker'] for row in pair]}
             return {**summary, 'status': result['status'], 'evidence': result, 'attempts': attempts}
-    return {**summary, 'status': 'NO_MATURE_US_PAIR_OR_OBSERVATION', 'attempts': attempts}
+    return {**summary, 'status': 'NO_MATURE_PAIR_OR_OBSERVATION', 'attempts': attempts}
 
 
 def run_due(storage, *, now=None):
@@ -299,13 +407,13 @@ def run_due(storage, *, now=None):
     day = now.astimezone(OSLO).date()
     state = storage.read_json(KEY, {}) or {}
     previous = state.get('latest') or {}
-    if previous.get('day') == day.isoformat() or (previous and day.weekday() not in DAYS):
+    if previous.get('method') == METHOD and (previous.get('day') == day.isoformat() or day.weekday() not in DAYS):
         return {'status': 'NOT_DUE'}
     try:
         result = verify(storage, now=now)
     except Exception as exc:
         result = {'status': 'VERIFICATION_FAILED', 'error_type': type(exc).__name__}
-    result.update(day=day.isoformat(), checked_at=now.isoformat(),
+    result.update(method=METHOD, day=day.isoformat(), checked_at=now.isoformat(),
                   commit=current_runtime_identity('learning')['commit'])
     storage.mutate_json(KEY, lambda current: {'latest': result,
         'history': [*(current or {}).get('history', [])[-11:], result]}, default={})

@@ -69,13 +69,13 @@ def test_report_to_postgres_to_separate_price_source(pg, monkeypatch, tmp_path):
               'signal_available_at': SIGNAL, 'candidates': [
         {'ticker': 'AAPL', 'market': 'USA', 'sector': 'Technology', 'investment_score': 91,
          'autonomy_outcome_code': 'KJØPSKANDIDAT', 'raw': {'last_price': 330, 'currency': 'USD'}},
-        {'ticker': 'PLTR', 'market': 'USA', 'sector': 'Technology', 'investment_score': 60,
+        {'ticker': 'PLTR', 'market': 'USA', 'sector': 'Technology', 'investment_score': 68,
          'autonomy_outcome_code': 'OBSERVE', 'raw': {'last_price': 179, 'currency': 'USD'}},
         {'ticker': 'JPM', 'market': 'USA', 'sector': 'Financial', 'investment_score': 67,
          'autonomy_outcome_code': 'OBSERVE', 'raw': {'last_price': 200, 'currency': 'USD'}},
     ]}
     assert engine.register_report_observations(report, now=checks._time(SIGNAL))['created_by_group']['MATCHED_CONTROL'] == 1
-    assert checks.verify(pg, now=AT)['status'] == 'NO_MATURE_US_PAIR_OR_OBSERVATION'
+    assert checks.verify(pg, now=AT)['status'] == 'NO_MATURE_PAIR_OR_OBSERVATION'
 
     # The production calculation's input is a separate fixture from the Nasdaq wire fixture.
     primary = {}
@@ -125,3 +125,43 @@ def test_report_to_postgres_to_separate_price_source(pg, monkeypatch, tmp_path):
     assert replay['prospective_pairs'] == 0
     assert pg.read_json(checks.SOURCE) == unlinked
     assert json.loads(json.dumps(receipt)) == receipt
+
+
+def test_nordic_ohlc_and_adjusted_prices_from_independent_source(monkeypatch):
+    page = """<link rel="canonical" href="https://stockanalysis.com/quote/osl/EQNR/history/">
+    <a>S&amp;P Global Market Intelligence</a><div>Currency is NOK</div>
+    <table><thead><tr><th>Date</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Adj. Close</th></tr></thead>
+    <tbody><tr><td>Dec 15, 2026</td><td>368.70</td><td>369.70</td><td>359.20</td><td>362.20</td><td>362.20</td></tr>
+    <tr><td>Dec 16, 2026</td><td>360.10</td><td>364.30</td><td>358.40</td><td>359.10</td><td>359.10</td></tr></tbody></table>"""
+    monkeypatch.setattr(checks, '_stock_analysis_page', lambda url: page)
+    days = [date(2026, 12, 15), date(2026, 12, 16)]
+    outcome = checks.nordic_return('NORGE', 'EQNR.OL', days)
+    assert outcome['entry'] == '368.70'
+    assert float(outcome['return_pct']) == pytest.approx(-2.60374288)
+    with pytest.raises(checks.Inconsistent, match='NORDIC_PROVIDER_SYMBOL_MISMATCH'):
+        checks.nordic_return('NORGE', 'DNB.OL', days)
+    with pytest.raises(checks.Unavailable, match='NORDIC_SESSION_GAP'):
+        checks.nordic_return('NORGE', 'EQNR.OL', [*days, date(2026, 12, 17)])
+
+
+def test_nok_model_costs_have_independent_arithmetic():
+    from services.learning_cost_reference import KEY, DEFINITION_KEY, _definition, make_contract
+
+    start = datetime(2026, 12, 15, 8, tzinfo=timezone.utc)
+    prior = start - timedelta(days=1)
+    commit = 'a' * 40
+    contract = make_contract(at=prior, commit=commit)
+    documents = {KEY: contract, DEFINITION_KEY: _definition(commit)}
+
+    class Store:
+        read_json = staticmethod(documents.get)
+
+    costed = {'cost_reference': {'status': 'COSTED_REFERENCE_AVAILABLE', 'currency': 'NOK',
+                                 'contract_sha256': contract['sha256'],
+                                 'entry_gross_nok': 100, 'exit_gross_nok': 110,
+                                 'entry_cost_nok': .2, 'exit_cost_nok': .22,
+                                 'model_return_after_costs_pct': 9.5609}}
+    assert checks._nok_costs(Store(), [costed], ['10'], start)['status'] == 'MODEL_COSTS_VERIFIED'
+    costed['cost_reference']['exit_cost_nok'] = .51
+    assert checks._nok_costs(Store(), [costed], ['10'], start)['status'] == 'MODEL_COSTS_DISAGREE'
+    assert checks._nok_costs(Store(), [costed], ['10'], prior)['status'] == 'NO_APPROVED_PRE_ENTRY_COST_CONTRACT'
