@@ -33,6 +33,7 @@ def weekly():
     from learning_weekly_runtime import run, worker_lock
     from learning_weekly_report import deliver
     from learning_observation_engine import run_learning_maintenance
+    from services.learning_independent_verification import run_due as verify_prices
     from services.learning_measurement_audit import run_due as audit_measurements
     from services.storage_service import get_storage_service
     service = get_storage_service()
@@ -84,7 +85,11 @@ def weekly():
                     research[name] = operation().get('status')
                 except Exception as exc:
                     research[name] = type(exc).__name__
-        print(json.dumps({'measurement_audit': measurement_audit,
+        try:
+            independent_prices = verify_prices(service)
+        except Exception as exc:
+            independent_prices = {'status': 'VERIFICATION_STORAGE_FAILED', 'error_type': type(exc).__name__}
+        print(json.dumps({'measurement_audit': measurement_audit, 'independent_prices': independent_prices,
                           'evaluation': result, 'delivery': report.get('state', report.get('status')),
                           'observations': observations.get('status'), 'research': research, 'intake': intake, 'collection': collection}, default=str))
 

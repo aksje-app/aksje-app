@@ -16,6 +16,7 @@ def render_learning_control_center(namespace='learning', *, service=None):
     from report_delivery import public_report_url
     from services.storage_service import get_storage_service
     from services.learning_measurement_audit import KEY as AUDIT, HORIZONS
+    from services.learning_independent_verification import KEY as PRICE_AUDIT
     from services.learning_position_outcomes import stamp
     from settings_store import load_settings
 
@@ -104,6 +105,29 @@ def render_learning_control_center(namespace='learning', *, service=None):
             st.caption('Kontrollen bruker lagrede kildepriser og børskalender. Den kjøres mandag, onsdag og fredag.')
         else:
             st.info('Første datakontroll venter på Learning-jobben.')
+        independent = (service.read_json(PRICE_AUDIT, {}) or {}).get('latest') or {}
+        if independent:
+            st.markdown('**Uavhengig priskontroll · Nasdaq**')
+            labels = {'PROSPECTIVE_PAIR_GROSS_VERIFIED': 'Registrert par kontrollert',
+                      'HISTORICAL_PAIR_GROSS_VERIFIED': 'Historisk par kontrollert i ettertid',
+                      'SINGLE_GROSS_VERIFIED': 'Én observasjon kontrollert',
+                      'NO_MATURE_US_PAIR_OR_OBSERVATION': 'Venter på modent amerikansk utfall',
+                      'PRICE_OR_RETURN_DISAGREEMENT': 'Kurs- eller avkastningsavvik',
+                      'SOURCE_REPORT_MISSING': 'Mangler opprinnelig signalkvittering',
+                      'EVIDENCE_MISMATCH': 'Avvik i dokumentert grunnlag',
+                      'INDEPENDENT_SOURCE_UNAVAILABLE': 'Priskilden mangler nødvendige data',
+                      'VERIFICATION_FAILED': 'Kontrollen feilet'}
+            st.write(labels.get(independent.get('status'), 'Ukjent status'), date_label(independent.get('checked_at')))
+            if 'prospective_pairs' in independent:
+                st.caption(f"Registrerte par {independent['prospective_pairs']} · "
+                           f"Amerikanske par med 20 børsdager {independent['prospective_us_20d_pairs']}")
+            evidence = independent.get('evidence') or {}
+            if evidence.get('instruments'):
+                st.caption(f"{evidence['entry_date']} → {evidence['exit_date']} · "
+                           f"{evidence['horizon_days']} børsdager · brutto i USD")
+                st.table([{'Aksje': row['ticker'], 'Appens kursresultat (%)': row['app_return_pct'],
+                           'Nasdaq (%)': round(float(row['nasdaq']['return_pct']), 4),
+                           'Forskjell (pp)': float(row['return_difference_pp'])} for row in evidence['instruments']])
     if automatic_enabled and has_evidence and not settings.get('emergency_stop'):
         if last_weekly.get('id') != week and now <= due + CATCHUP:
             st.caption(f'Ukens automatiske evalueringsvindu åpnet {date_label(due)}')
