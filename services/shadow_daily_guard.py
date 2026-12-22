@@ -4,6 +4,7 @@ from datetime import datetime, date, timezone, timedelta, time
 from zoneinfo import ZoneInfo
 from durable_runtime import read_events, read_json, write_json
 from local_time import pushover_time
+from services.learning_measurement_audit import HORIZONS, KEY as MEASUREMENT_AUDIT
 from storage_architecture import runtime_data_path
 
 START = date(2026, 10, 17)
@@ -42,6 +43,19 @@ def _activity_floor(now, schedules):
         except (ValueError, TypeError, KeyError):
             continue
     return min(normal, max(expected_days)) if expected_days else normal
+
+
+def _latest_measurement_audit(now):
+    state = read_json(MEASUREMENT_AUDIT, runtime_data_path(*MEASUREMENT_AUDIT.split('/')), {})
+    latest = state.get('latest') if isinstance(state, dict) else None
+    if not isinstance(latest, dict):
+        return {}
+    try:
+        checked_at = datetime.fromisoformat(latest['checked_at'])
+        fresh = timedelta() <= now - checked_at <= timedelta(days=4)
+    except (KeyError, ValueError, TypeError):
+        return {}
+    return {**latest, 'fresh': fresh}
 
 
 def evaluate(now=None):
@@ -108,7 +122,10 @@ def evaluate(now=None):
     latest = max(expected_evaluated, key=lambda r: str(r.get("at") or ""), default={})
     production_changed = any(r.get("production_changed") is True for r in window)
     if production_changed: failures.append("Uventet endring i produksjon registrert")
-    status = "RØD" if failures else ("GUL" if acceptance.get("strategy_readiness") != "VALIDATED" else "GRØNN")
+    measurement_audit = _latest_measurement_audit(now)
+    ready = (acceptance.get('strategy_readiness') == 'VALIDATED' and measurement_audit.get('fresh')
+             and measurement_audit.get('status') == 'BESTÅTT')
+    status = 'RØD' if failures else 'GRØNN' if ready else 'GUL'
     return {"date": today.isoformat(), "status": status, "failures": failures,
             "registrations": len(registered), "evaluations": len(evaluated),
             "new_observations": sum(int(r.get('created') or 0) for r in registered),
@@ -120,7 +137,59 @@ def evaluate(now=None):
             "last_registration_at": max((str(r.get('at') or '') for r in expected_registered), default=None),
             "last_evaluation_at": latest.get('at'),
             "strategy_readiness": acceptance.get("strategy_readiness", "UKJENT"),
-            "production_changed": production_changed, "learning_progress": progress}
+            "production_changed": production_changed, "learning_progress": progress,
+            "measurement_audit": measurement_audit}
+
+
+def _measurement_summary(audit):
+    if not audit:
+        return ['Datakontroll · venter på første kontroll.']
+    checked_on = pushover_time(audit['checked_at'], date_only=True)
+    if not audit['fresh']:
+        return [f'Datakontroll · utdatert. Sist kontrollert {checked_on}.']
+    status = {'UFULLSTENDIG': 'ufullstendig', 'AVVIK': 'avvik funnet', 'BESTÅTT': 'bestått',
+              'INGEN_MÅLINGER': 'ingen målinger', 'KONTROLL_FEILET': 'kontrollen feilet'}
+    lines = [f"Datakontroll {checked_on} · {status.get(audit.get('status'), 'ukjent status')}"]
+    if not audit.get('horizons'):
+        return lines
+    horizons = audit['horizons'].values()
+    checked = sum(row.get('checked', 0) for row in horizons)
+    missing = sum(row.get('missing', 0) for row in horizons)
+    errors = sum(audit.get('errors', {}).values())
+    lines.append(f'{checked} målinger etterprøvd · {missing} forfalte mangler · {errors} avvik funnet.')
+    coverage = audit.get('coverage', {})
+    gaps = [f'{coverage[key]} {label}' for key, label in (
+        ('missing_source_labels', 'mangler full instrumentmerking'),
+        ('missing_benchmark', 'mangler sammenlignbar indeks')) if coverage.get(key)]
+    if gaps:
+        lines.append(' · '.join(gaps) + '.')
+    pairs = audit.get('checked_pairs_20d', 0)
+    lines.append(f'20 børsdager · {pairs} dokumenterte kontrollpar.' +
+                 (' For tidlig å vurdere aksjeutvalget.' if not pairs else ''))
+    if audit.get('registered_parameter_inputs') == 0:
+        lines.append('Parametertesting · venter på registrerte datakilder.')
+    return lines
+
+
+def _message(report):
+    failures = report['failures']
+    if failures:
+        operations = f'Drift · {failures[0]}'
+        if len(failures) > 1:
+            operations += f' (+{len(failures) - 1} andre avvik)'
+    elif report.get('scheduled_pause'):
+        operations = 'Drift · planlagt pause. Siste kjøredag kontrollert.'
+    else:
+        operations = 'Drift · ingen manglende kjøringer.'
+    progress = report.get('learning_progress') or {}
+    measured = {row['horizon_days']: row.get('measured_count', 0)
+                for row in progress.get('measured_shadow_horizons', [])}
+    counts = '/'.join(str(measured.get(day, 0)) for day in HORIZONS)
+    activity = (f"Siste 24 timer · Nye observasjoner {report.get('new_observations', '–')} · "
+                f"Nye målinger {report.get('new_measurements', '–')}.")
+    return '\n'.join([operations, '', *_measurement_summary(report.get('measurement_audit')), '', activity,
+                      f'Målt etter 1/5/20/60 børsdager · {counts}.', '',
+                      'Detaljer i Learning 2.0 → Datakontroll for Shadow-målinger.'])
 
 
 def send_daily_if_due(*, now=None, repair_id=None):
@@ -143,39 +212,7 @@ def send_daily_if_due(*, now=None, repair_id=None):
         return {"status": "ALREADY_SENT", "date": today.isoformat()}
     report = evaluate(now)
     from notifier import send_pushover_alert, normalize_notification_result
-    progress = report.get("learning_progress") or {}
-    measured = {row['horizon_days']: row for row in progress.get('measured_shadow_horizons', [])}
-    counts = '/'.join(str((measured.get(day) or {}).get('measured_count', 0)) for day in (1, 5, 20, 60))
-    current_results = measured.get(20) or measured.get(5) or measured.get(1) or {}
-    returns = current_results.get('mean_return_pct')
-    excess = current_results.get('mean_excess_return_pct')
-    outcome = (f"Alle Shadow-grupper {current_results.get('horizon_days')}d: kurs {returns:+.2f} %, mot benchmark {excess:+.2f} pp. Ikke validert nettoeffekt."
-               if returns is not None and excess is not None else 'Shadow-resultat: ingen målte kurshorisonter')
-    closed = progress.get('closed_position_results') or {}
-    closed_excess = closed.get('mean_excess_return_pct')
-    if closed_excess is not None:
-        outcome += (f"\nLukkede: {closed.get('measured',0)}/{closed.get('closed_positions',0)} målt; mot indeks {closed_excess:+.2f} pp før kostnader; "
-                    f"{closed.get('retrospective_comparators',0)} ettervalgte referanser.")
-    validation_text = (f"Valideringsklare posisjoner: {progress.get('current_mature_positions','ukjent')}; "
-                       f"benchmark-klare: {progress.get('benchmark_measured_positions','ukjent')}"
-                       if closed_excess is not None else
-                       f"Historisk baseline: {progress.get('historical_signal_count','ukjent')} signaler; "
-                       f"modne strategiposisjoner: {progress.get('current_mature_positions','ukjent')}; "
-                       f"benchmark-klare: {progress.get('benchmark_measured_positions','ukjent')}")
-    labels = {'AUTONOMY':'Autonomi', 'SUPER_PORTFOLIO':'Superporteføljen', 'AUTONOMY_UNIVERSE':'Aksjeunivers'}
-    streams = '\n'.join(f"{labels[name]}: {row.get('frames', 0)} rammer; sist {pushover_time(row.get('last_at'), missing='ukjent', date_only=True)}; "
-                        + (f"skygge {row.get('forward_trading_dates', 'ukjent')} datoer" if row.get('independent_strategy_test') else 'kun arkiv')
-                        for name, row in progress.get('replay_streams', {}).items() if name in labels)
-    failures = report['failures']
-    diagnosis = (failures[0] + (f" (+{len(failures)-1} andre avvik)" if len(failures)>1 else '')) if failures else ('Planlagt pause; siste kjøredag kontrollert' if report.get('scheduled_pause') else 'Ingen manglende kjøringer')
-    text = (f"Shadow og læring {report['date']}: {report['status']}\nAvvik: {diagnosis}\n"
-            f"Kjøringer 24t: registrering {report['registrations']}, evaluering {report['evaluations']}\n"
-            f"Aktive: {report['active']}; fullført 60d: {report['matured']}\n"
-            f"Nye observasjoner: {report.get('new_observations', 'ukjent')}; nye målinger: {report.get('new_measurements', 'ukjent')}\n"
-            f"Målt 1/5/20/60 handelsdager: {counts}\n{outcome}\n{streams}\n"
-            f"Strategi: {report['strategy_readiness']}; prod endret: {report['production_changed']}\n"
-            f"{validation_text}\n"
-            f"Kvalitetsrapportens alder: {progress.get('acceptance_age_hours', 'ukjent')} timer")
+    text = _message(report)
     try:
         ok, detail = normalize_notification_result(send_pushover_alert(
             text, title=f"Shadow/læring daglig {report['status']}", relevance_event=None))

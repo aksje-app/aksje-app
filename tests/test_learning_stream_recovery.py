@@ -63,7 +63,8 @@ def test_daily_is_red_for_stopped_archives_even_when_jobs_run_and_shows_results(
     with patch('services.shadow_daily_guard.read_json',return_value={}),patch('services.shadow_daily_guard.evaluate',return_value=report),patch('services.shadow_daily_guard.write_json'),patch('notifier.send_pushover_alert',return_value=(True,'HTTP 200')) as sender:
         result=send_daily_if_due(now=now)
     text=sender.call_args.args[0]
-    assert all(label in text for label in ('Autonomi:','Superporteføljen:','Aksjeunivers:','1/1/1/0','+1.00 pp','fullt'))
+    assert all(label in text for label in ('1/1/1/0','fullt','venter på første kontroll'))
+    assert '+1.00 pp' not in text
     assert len(text)<=1024 and result['sent'] is True
 
 

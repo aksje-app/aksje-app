@@ -19,4 +19,4 @@ def test_scheduler_wired_daily_watch_sends_in_november():
     assert result["delivery_status"] == "SENT"
     assert saved["2026-11-05"]["sent"] is True
     assert sender.call_args.kwargs["relevance_event"] is None
-    assert "NOT_VALIDATED" in sender.call_args.args[0]
+    assert "venter på første kontroll" in sender.call_args.args[0]
