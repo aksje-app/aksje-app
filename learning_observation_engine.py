@@ -234,6 +234,8 @@ def register_report_observations(
                     if row.get('measurement_policy')==SIGNAL_MEASUREMENT_POLICY}
     active_by_group: dict[str, int] = defaultdict(int)
     for row in active:
+        if row.get('group') == 'MATCHED_CONTROL' and not row.get('matched_observation_id'):
+            continue
         active_by_group[str(row.get("group") or "UNKNOWN").upper()] += 1
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     pool: list[Mapping[str, Any]] = []
@@ -246,7 +248,7 @@ def register_report_observations(
     created: list[dict[str, Any]] = []
     created_tickers: set[str] = set()
     existing_ids = {row.get("observation_id") for row in rows}
-    for group in ("STRICT", "MODERATE", "NEAR_THRESHOLD", "MATCHED_CONTROL"):
+    for group in ("STRICT", "MODERATE", "MATCHED_CONTROL", "NEAR_THRESHOLD"):
         capacity = max(0, GROUP_TARGETS[group] - active_by_group[group])
         if group == 'MATCHED_CONTROL':
             available = [row for row in pool if str(row['ticker']).strip().upper() not in created_tickers
