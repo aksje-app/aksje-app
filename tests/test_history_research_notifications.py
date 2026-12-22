@@ -263,7 +263,7 @@ def test_notification_job_is_wired_after_real_optimizer(monkeypatch):
     import learning_weekly_report
     import learning_weekly_runtime
     import portfolio_history_optimizer
-    from services import storage_service
+    from services import learning_measurement_audit, storage_service
     import staged_entry_history_audit
     import strategy_history_worker
     from tools import learning_shadow_worker
@@ -280,6 +280,7 @@ def test_notification_job_is_wired_after_real_optimizer(monkeypatch):
     monkeypatch.setattr(learning_shadow_worker, 'process_time', lambda: 0)
     monkeypatch.setattr(storage_service, 'get_storage_service', object)
     monkeypatch.setattr(learning_weekly_runtime, 'worker_lock', lambda service: nullcontext(True))
+    monkeypatch.setattr(learning_measurement_audit, 'run_due', operation('measurement_audit'))
     monkeypatch.setattr(learning_weekly_runtime, 'run', operation('weekly'))
     monkeypatch.setattr(learning_prospective, 'advance', operation('collect'))
     monkeypatch.setattr(learning_weekly_report, 'deliver', operation('delivery'))
@@ -293,8 +294,8 @@ def test_notification_job_is_wired_after_real_optimizer(monkeypatch):
 
     learning_shadow_worker.weekly()
 
-    assert phases == ['weekly', 'delivery', 'collect', 'observations', 'forward_queue', 'intake', 'staging', 'history',
-                      'optimizer', 'research_notification']
+    assert phases == ['measurement_audit', 'weekly', 'delivery', 'collect', 'observations', 'forward_queue',
+                      'intake', 'staging', 'history', 'optimizer', 'research_notification']
     scheduler = (Path(__file__).parents[1] / 'scheduled_runner.py').read_text()
     assert 'import run_once as optimize_history' not in scheduler
     assert 'import run_once as notify_history' not in scheduler
