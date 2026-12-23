@@ -3,7 +3,7 @@
 import json
 import os
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
 from public_report_store import REPORT_LIFETIME, RETENTION_HOURS, prune_expired_public_files, prune_expired_public_reports, report_expired, report_time
@@ -18,6 +18,9 @@ BATCH_LIMIT = 20
 SUMMARY_PREFIX = "market_intelligence/summaries/"
 RECEIPT_KEY = "maintenance/report_delivery_retention.json"
 LOCK_ID = 19343503
+JOB_LOCK_ID = 19343504
+MAINTENANCE_SOURCE = "database_maintenance"
+MAINTENANCE_FRESHNESS = timedelta(minutes=30)
 # Canonical generations before this date could complete without a final gate.
 FINAL_GATE_DATE = "2026-08-30"
 
@@ -55,23 +58,40 @@ def _protected(archives, retained_ids):
     return known, protected
 
 
-def prune(*, storage=None, now=None):
+def prune(*, storage=None, now=None, source="report_scheduler"):
     if not enabled():
         return {"state": "DISABLED", "removed": {}}
     storage = storage or get_storage_service()
     if not storage_references.authoritative_postgres(storage):
         return {"state": "DISABLED_NO_AUTHORITATIVE_DATABASE", "removed": {}}
-    now = now or datetime.now(timezone.utc)
-    before = _database_bytes(storage)
-    result = _prune_runs(storage, now)
-    result["summaries"] = _prune_summaries(storage, now)
-    result["public_reports"] = prune_expired_public_reports(storage=storage, now=now)
-    result["public_files"] = prune_expired_public_files(storage=storage, now=now)
-    result["database_bytes_before"] = before
-    result["database_bytes_after"] = _database_bytes(storage)
-    result["completed_at"] = now.isoformat()
-    storage.write_json(RECEIPT_KEY, result)
-    return result
+    with closing(storage._conn()) as conn:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (JOB_LOCK_ID,))
+            if not cur.fetchone()[0]:
+                return {"state": "DEFERRED_BUSY", "removed": {}}
+        now = now or datetime.now(timezone.utc)
+        if source != MAINTENANCE_SOURCE and _maintenance_is_current(storage, now):
+            return {"state": "NOT_DUE", "source": MAINTENANCE_SOURCE, "removed": {}}
+        before = _database_bytes(storage)
+        result = _prune_runs(storage, now)
+        result["summaries"] = _prune_summaries(storage, now)
+        result["public_reports"] = prune_expired_public_reports(storage=storage, now=now)
+        result["public_files"] = prune_expired_public_files(storage=storage, now=now)
+        result["database_bytes_before"] = before
+        result["database_bytes_after"] = _database_bytes(storage)
+        result["completed_at"] = now.isoformat()
+        result["source"] = source
+        storage.write_json(RECEIPT_KEY, result)
+        return result
+
+
+def _maintenance_is_current(storage, now):
+    receipt = storage.read_json(RECEIPT_KEY, {})
+    if receipt.get("source") != MAINTENANCE_SOURCE or receipt.get("state") != "COMPLETED":
+        return False
+    completed = report_time(receipt.get("completed_at"))
+    return completed is not None and timedelta(0) <= now - completed < MAINTENANCE_FRESHNESS
 
 
 def _database_bytes(storage):
