@@ -7,12 +7,51 @@ from test_revision_trade_postgres import pg
 
 import durable_runtime
 from services import storage_references
-from services.report_run_retention import prune
+from services.report_run_retention import JOB_LOCK_ID, MAINTENANCE_SOURCE, RECEIPT_KEY, prune
 
 
 NOW = datetime(2026, 12, 15, 16, tzinfo=timezone.utc)
 OLD = (NOW - timedelta(hours=25)).isoformat()
 FRESH = (NOW - timedelta(hours=23)).isoformat()
+
+
+def test_maintenance_worker_cleans_without_waiting_for_report_scheduler(pg, monkeypatch):
+    from tools import diagnostic_retention_worker as worker
+
+    monkeypatch.setenv("REPORT_RUN_RETENTION_ENABLED", "true")
+    monkeypatch.delenv("DIAGNOSTIC_RETENTION_APPLY", raising=False)
+    monkeypatch.setattr(worker, "StorageService", lambda **_: pg)
+    monkeypatch.setattr(worker, "run", lambda *args, **kwargs: {"status": "DRY_RUN"})
+    key = "market_intelligence/summaries/old.json"
+    pg.write_json(key, {"report": "expired"})
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    with pg._conn() as conn, conn.cursor() as cursor:
+        cursor.execute("UPDATE app_kv_store SET updated_at=%s WHERE name=%s", (old, key))
+
+    result = worker.main()["report_run_retention"]
+
+    assert result["state"] == "COMPLETED"
+    assert result["source"] == MAINTENANCE_SOURCE
+    assert result["summaries"]["removed"] == 1
+    assert pg.read_json(key) is None
+    assert pg.read_json(RECEIPT_KEY) == result
+    run_at = datetime.fromisoformat(result["completed_at"])
+    assert prune(storage=pg, now=run_at + timedelta(minutes=20))["state"] == "NOT_DUE"
+    assert pg.read_json(RECEIPT_KEY) == result
+    fallback = prune(storage=pg, now=run_at + timedelta(minutes=31))
+    assert fallback["state"] == "COMPLETED"
+    assert fallback["source"] == "report_scheduler"
+
+
+def test_report_cleanup_defers_when_other_worker_holds_job_lock(pg, monkeypatch):
+    from contextlib import closing
+
+    monkeypatch.setenv("REPORT_RUN_RETENTION_ENABLED", "true")
+    with closing(pg._conn()) as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(%s)", (JOB_LOCK_ID,))
+        assert prune(storage=pg, now=NOW)["state"] == "DEFERRED_BUSY"
+        assert pg.read_json(RECEIPT_KEY) is None
+    assert prune(storage=pg, now=NOW)["state"] == "COMPLETED"
 
 
 @pytest.mark.parametrize("shared_enabled", [False, True])

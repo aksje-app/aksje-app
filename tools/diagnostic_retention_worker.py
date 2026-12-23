@@ -1,4 +1,4 @@
-"""Run only allowlisted diagnostic retention on the independently scheduled worker."""
+"""Run allowlisted diagnostic and report retention independently of report generation."""
 from datetime import datetime, timezone
 import json
 import os
@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.diagnostic_retention import run
 from services.database_maintenance import record_diagnostics
+from services import report_run_retention
 from services.storage_service import StorageService
 
 
@@ -25,6 +26,12 @@ def main():
         raise
     if apply:
         _record(storage, result)
+    if report_run_retention.enabled():
+        try:
+            result['report_run_retention'] = report_run_retention.prune(
+                storage=storage, source=report_run_retention.MAINTENANCE_SOURCE)
+        except Exception as error:
+            result['report_run_retention'] = {'state': 'FAILED', 'error_type': type(error).__name__}
     return result
 
 
@@ -38,4 +45,7 @@ def _record(storage, result):
 if __name__ == '__main__':
     resource.setrlimit(resource.RLIMIT_AS, (384 * 1024**2,) * 2)
     resource.setrlimit(resource.RLIMIT_CPU, (35, 40))
-    print(json.dumps(main()))
+    result = main()
+    print(json.dumps(result))
+    if (result.get('report_run_retention') or {}).get('state') == 'FAILED':
+        sys.exit(1)

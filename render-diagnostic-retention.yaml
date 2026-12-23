@@ -24,3 +24,8 @@ services:
           envVarKey: DATABASE_URL
       - key: DIAGNOSTIC_RETENTION_APPLY
         sync: false
+      - key: REPORT_RUN_RETENTION_ENABLED
+        fromService:
+          name: aksje-app-report-scheduler
+          type: cron
+          envVarKey: REPORT_RUN_RETENTION_ENABLED
