@@ -49,6 +49,20 @@ class ReportEntryMiddleware:
         # PDF readers request byte ranges. Serve these before Streamlit's
         # generic gzip middleware so offsets and Content-Length stay exact.
         if scope['type']=='http' and scope['method'] in {'GET','HEAD'}:
+            cached = re.fullmatch(r'/app/static/reports/public_(report|file)_([A-Za-z0-9_-]{32,128})\.(pdf|json|txt|zip)', scope['path'])
+            if cached:
+                from public_report_store import cached_link_is_live
+
+                try:
+                    available = await run_in_threadpool(cached_link_is_live, cached[2], pdf=cached[1] == 'report')
+                except Exception:
+                    response = Response('Rapportlagringen er midlertidig utilgjengelig.', status_code=503, headers=NO_STORE)
+                    await response(scope, receive, send)
+                    return
+                if not available:
+                    response = Response('Rapporten finnes ikke eller er utløpt.', status_code=404, headers=NO_STORE)
+                    await response(scope, receive, send)
+                    return
             match=re.fullmatch(r'/reports/([^/]+)\.pdf',scope['path'])
             if match:
                 selected={**scope,'path_params':{'token':match.group(1)}}

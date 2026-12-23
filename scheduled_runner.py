@@ -913,6 +913,7 @@ def main() -> int:
         "autonomy_health": (state.get("autonomy_operational_health") or {}).get("status"),
         "report_repair": (state.get("report_repair") or {}).get("state"),
         "report_revalidation": (state.get("report_revalidation") or {}).get("state"),
+        "report_run_retention": state.get("report_run_retention"),
         "fresh_trend_monitor": (state.get("fresh_trend_monitor") or {}).get("state"),
         "paper_scanner": (state.get("paper_scanner") or {}).get("state"),
         "portfolio_ui_snapshots": state.get("portfolio_ui_snapshots"),

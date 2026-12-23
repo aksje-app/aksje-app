@@ -2526,11 +2526,15 @@ def report_public_url(run: Mapping[str, Any]) -> str:
 
 def restore_public_reports(limit: int = 25) -> int:
     """Restore unlisted static PDFs after a Render restart or deploy."""
+    from public_report_store import report_expired
+
     restored = 0
     for entry in _load_report_archive()[:max(0, int(limit))]:
+        if report_expired(entry.get("created_at")):
+            continue
         run_id = str(entry.get("run_id") or "")
         run = load_run(run_id) if run_id else {}
-        if not run:
+        if not run or report_expired(run.get("created_at")):
             continue
         name = str(run.get("public_pdf_name") or entry.get("public_pdf_name") or "").strip()
         if name:
@@ -2591,6 +2595,10 @@ def resolve_report_delivery(run: Mapping[str, Any], entry: Mapping[str, Any] | N
     """
     clean = dict(run or {})
     archived = dict(entry or {})
+    from public_report_store import report_expired
+
+    if report_expired(clean.get("created_at") or archived.get("created_at")):
+        return {"ok": False, "error": "Rapporten er eldre enn 24 timer."}
     if not clean:
         return {"ok": False, "error": "Rapportdata mangler og PDF-en kan ikke gjenopprettes."}
     name = str(clean.get("public_pdf_name") or archived.get("public_pdf_name") or "").strip()
@@ -2652,7 +2660,9 @@ def resolve_technical_report_delivery(
     archived = dict(entry or {})
     if not clean:
         return {"ok": False, "error": "Rapportdata mangler og det tekniske vedlegget kan ikke gjenopprettes."}
-    from public_report_store import load_public_pdf, publish_durable_pdf
+    from public_report_store import load_public_pdf, publish_durable_pdf, report_expired
+    if report_expired(clean.get("created_at") or archived.get("created_at")):
+        return {"ok": False, "error": "Rapporten er eldre enn 24 timer."}
     token = str(clean.get("technical_report_token") or archived.get("technical_report_token") or "").strip()
     pdf_bytes: bytes | None = None
     needs_publish = True
@@ -8235,6 +8245,7 @@ def _build_report_package_with_visible_progress_v19220_rc1611(
 def _render_quick_report_archive_v19220_rc1618(st: Any) -> None:
     """Fast default workspace: no scheduler, history, analytics or report bodies."""
     import pandas as pd
+    from public_report_store import report_expired
 
     st.markdown("### 📦 Hurtigarkiv")
     st.caption(
@@ -8243,7 +8254,7 @@ def _render_quick_report_archive_v19220_rc1618(st: Any) -> None:
     )
     _replay_export_start_fragment_v19220_rc1616()
     _replay_export_status_fragment_v19220_rc16()
-    archive = _load_report_archive()
+    archive = [row for row in _load_report_archive() if not report_expired(row.get("created_at"))]
     st.metric("Rapporter registrert", len(archive))
     latest_rows = []
     for row in archive[:20]:
@@ -8310,6 +8321,7 @@ def _render_priority_candidate_cards_v19220_rc1631t(st, candidates: Sequence[Map
 def render_market_intelligence() -> None:
     import pandas as pd
     import streamlit as st
+    from public_report_store import report_expired
     install_browser_timezone_bootstrap()
 
     st.markdown("""<style>
@@ -8868,7 +8880,9 @@ def render_market_intelligence() -> None:
 
     latest = st.session_state.get("mi_latest_v18687") or _read(LATEST_PATH, {})
     with tab_latest:
-        if not latest:
+        if report_expired(latest.get("created_at")):
+            st.info("Ingen rapport tilgjengelig fra de siste 24 timene.")
+        elif not latest:
             st.info("Ingen Scheduled Market Intelligence-rapport er generert ennå.")
         else:
             identity = resolve_report_identity(latest)
@@ -9309,8 +9323,9 @@ def render_market_intelligence() -> None:
 
     with tab_reports:
         st.markdown("### 📚 Rapportarkiv")
-        st.caption("Rapportene lagres i programmet og kan åpnes eller lastes ned fra PC og mobil. Favoritter beskyttes mot opprydding.")
-        archive = [entry for entry in _load_report_archive() if not entry.get("run_details_retired")]
+        st.caption("Rapporter er tilgjengelige i 24 timer, også når de er merket som favoritt.")
+        archive = [entry for entry in _load_report_archive()
+                   if not entry.get("run_details_retired") and not report_expired(entry.get("created_at"))]
         st.markdown("#### Komplett rapport-, replay- og læringsarkiv")
         st.caption("Skrivebeskyttet offline-eksport med rapporter, replaydata, Autonomi-/læringsdata, manifest, avvik og SHA-256.")
         try:

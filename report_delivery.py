@@ -54,6 +54,10 @@ def public_report_url(run: Mapping[str, Any]) -> str:
     filesystem is not shared with the web service.  A missing token must
     therefore fail closed instead of producing a plausible but broken link.
     """
+    from public_report_store import report_expired
+
+    if report_expired(run.get("created_at") or run.get("generated_at")):
+        return ""
     token = str(run.get("public_report_token") or "").strip()
     if token:
         explicit = _public_origin(os.getenv("REPORT_PUBLIC_BASE_URL") or "")

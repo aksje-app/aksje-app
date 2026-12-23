@@ -2,8 +2,11 @@
 
 import json
 import os
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
+from public_report_store import REPORT_LIFETIME, RETENTION_HOURS, prune_expired_public_files, prune_expired_public_reports, report_expired, report_time
 from services import storage_references
 from services.storage_service import _load_json_document, get_storage_service
 
@@ -12,6 +15,8 @@ LATEST_KEYS = ("market_intelligence/latest_run.json", "investment_pipeline/lates
 ARCHIVE_KEYS = ("market_intelligence/report_archive.json", "repositories/reports.json")
 KEEP = 3
 BATCH_LIMIT = 20
+SUMMARY_PREFIX = "market_intelligence/summaries/"
+RECEIPT_KEY = "maintenance/report_delivery_retention.json"
 LOCK_ID = 19343503
 # Canonical generations before this date could complete without a final gate.
 FINAL_GATE_DATE = "2026-08-30"
@@ -36,7 +41,7 @@ def _protected(archives, retained_ids):
             known[run_id] = row
             series = row.get("report_series_id") or run_id
             pending = row.get("revalidation_required") or row.get("report_state") == "PROVISIONAL"
-            if (series not in seen_series and pending) or row.get("favorite"):
+            if series not in seen_series and pending:
                 protected.add(run_id)
             seen_series.add(series)
             if row.get("supersedes_run_id"):
@@ -50,13 +55,52 @@ def _protected(archives, retained_ids):
     return known, protected
 
 
-def prune(*, storage=None):
+def prune(*, storage=None, now=None):
     if not enabled():
         return {"state": "DISABLED", "removed": {}}
     storage = storage or get_storage_service()
     if not storage_references.authoritative_postgres(storage):
         return {"state": "DISABLED_NO_AUTHORITATIVE_DATABASE", "removed": {}}
+    now = now or datetime.now(timezone.utc)
+    before = _database_bytes(storage)
+    result = _prune_runs(storage, now)
+    result["summaries"] = _prune_summaries(storage, now)
+    result["public_reports"] = prune_expired_public_reports(storage=storage, now=now)
+    result["public_files"] = prune_expired_public_files(storage=storage, now=now)
+    result["database_bytes_before"] = before
+    result["database_bytes_after"] = _database_bytes(storage)
+    result["completed_at"] = now.isoformat()
+    storage.write_json(RECEIPT_KEY, result)
+    return result
+
+
+def _database_bytes(storage):
+    with closing(storage._conn()) as conn, conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_database_size(current_database())")
+        return cur.fetchone()[0]
+
+
+def _prune_summaries(storage, now):
+    with closing(storage._conn()) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = '2s'")
+        cur.execute("SET LOCAL statement_timeout = '10s'")
+        cur.execute("""WITH expired AS (
+                       SELECT name FROM app_kv_store
+                       WHERE starts_with(name, %s) AND name ~ %s AND updated_at::timestamptz <= %s
+                       ORDER BY name LIMIT %s FOR UPDATE SKIP LOCKED
+                   )
+                   DELETE FROM app_kv_store AS stored USING expired WHERE stored.name=expired.name
+                   RETURNING pg_column_size(stored.payload)""",
+                    (SUMMARY_PREFIX,
+                     r'^market_intelligence/summaries/[A-Za-z0-9_.-]+[.]json$', now - REPORT_LIFETIME, BATCH_LIMIT))
+        sizes = cur.fetchall()
+    return {"removed": len(sizes), "deleted_value_bytes": sum(size for size, in sizes),
+            "batch_limit_reached": len(sizes) == BATCH_LIMIT}
+
+
+def _prune_runs(storage, now):
     removed = {}
+    deleted_value_bytes = 0
     conn = storage._conn()
     try:
         with conn, conn.cursor() as cur:
@@ -73,12 +117,13 @@ def prune(*, storage=None):
             )
             rows = cur.fetchall()
             groups = [[(key, at) for key, at in rows if key.startswith(prefix)] for prefix in RUN_PREFIXES]
-            if all(len(group) <= KEEP for group in groups):
-                return {"state": "COMPLETED", "keep_per_group": KEEP, "removed": removed}
+            if not groups[0] and len(groups[1]) <= KEEP:
+                return {"state": "COMPLETED", "retention_hours": RETENTION_HOURS, "removed": removed}
 
             cur.execute(
                 """WITH stored AS MATERIALIZED (
-                       SELECT name, payload::jsonb d FROM app_kv_store WHERE name=ANY(%s)
+                       SELECT name, CASE WHEN pg_input_is_valid(payload, 'jsonb') THEN payload::jsonb END AS d
+                       FROM app_kv_store WHERE name=ANY(%s)
                    ), documents AS (
                        SELECT name,
                               CASE WHEN d ? '__storage_fields_v1__'
@@ -93,7 +138,7 @@ def prune(*, storage=None):
                        'requires_gate', d ? 'report_document' OR shared_report_document,
                        'analysis_aborted', d->'analysis_aborted', 'test_run', d->'test_run',
                        'trigger', d->'trigger', 'supersedes_run_id', d#>'{report_revision,supersedes_run_id}')
-                   FROM documents""",
+                   FROM documents WHERE d IS NOT NULL""",
                 ([key for key, _ in groups[0]],),
             )
             status = dict(cur.fetchall())
@@ -126,7 +171,9 @@ def prune(*, storage=None):
             detached = []
             for key, at in groups[0]:
                 run_id = PurePosixPath(key).stem
-                canonical = status.get(key, {})
+                canonical = status.get(key)
+                if canonical is None:
+                    continue
                 indexed = known.get(run_id)
                 entry = {**(indexed or {}), **{k: v for k, v in canonical.items() if v is not None}}
                 created_date = str(entry.get("created_at") or at)[:10]
@@ -140,14 +187,10 @@ def prune(*, storage=None):
                         continue
                     detached.append({**entry, "run_id": run_id})
                 complete.append((key, at, entry))
-            complete.sort(key=lambda row: (row[2].get("created_at") or "", row[0]), reverse=True)
-            complete_ids = [
-                key for key, _, entry in complete
-                if not (entry.get("analysis_aborted") or entry.get("test_run") or "TEST" in (entry.get("trigger") or "").upper()
-                        or entry.get("report_state") in {"PROVISIONAL", "FAILED", "FAILED_VALIDATION", "ABORTED", "IN_PROGRESS"}
-                        or entry.get("revalidation_required"))
-            ]
-            retained = set(complete_ids[:KEEP])
+            complete.sort(key=lambda row: (row[2].get("created_at") or row[1], row[0]))
+            retained = {key for key, at, entry in complete
+                        if not report_expired(report_time(entry.get("created_at")) or at, now=now)
+                        or entry.get("report_state") == "IN_PROGRESS"}
             retained_ids = {PurePosixPath(key).stem for key in retained}
             retained_ids.update(PurePosixPath(key).stem for key in active if key.startswith(RUN_PREFIXES[0]))
             _, protected = _protected({**archives, "detached": detached}, retained_ids)
@@ -177,7 +220,9 @@ def prune(*, storage=None):
                     marker["learning_baseline"] = _compact_run_for_baseline(run, remaining_signals=1500)
                 materialized[storage_references.retired_report_run_key(key)] = marker
                 storage._write_shared_rows(cur, materialized)
-                cur.execute("DELETE FROM app_kv_store WHERE name=%s", (key,))
+                cur.execute("DELETE FROM app_kv_store WHERE name=%s RETURNING pg_column_size(payload)", (key,))
+                size, = cur.fetchone()
+                deleted_value_bytes += size
                 group = key.split("/")[0]
                 removed[group] = removed.get(group, 0) + cur.rowcount
                 if report:
@@ -200,4 +245,6 @@ def prune(*, storage=None):
                 storage._write_shared_rows(cur, updated_archives)
     finally:
         conn.close()
-    return {"state": "COMPLETED", "keep_per_group": KEEP, "removed": removed}
+    return {"state": "COMPLETED", "retention_hours": RETENTION_HOURS, "removed": removed,
+            "deleted_value_bytes": deleted_value_bytes, "unreadable_runs_preserved": len(groups[0]) - len(status),
+            "batch_limit_reached": sum(removed.values()) == BATCH_LIMIT}

@@ -485,7 +485,13 @@ def _quality_report_choice_cards(delivery: Mapping[str, Any]) -> str:
 
 
 def _render_quality_report_choices(st: Any, result: Mapping[str, Any]) -> None:
+    from public_report_store import report_expired
+
     st.markdown("#### Rapporter og deling")
+    created_at = result.get("generated_at")
+    if report_expired(created_at):
+        st.info("Rapportfilene er tilgjengelige i 24 timer etter analysen.")
+        return
     st.caption("Velg hva du vil gjøre. Kort rapport er laget for rask lesing; full analyse viser hele grunnlaget.")
 
     short_pdf = build_screen_pdf(result)
@@ -504,7 +510,7 @@ def _render_quality_report_choices(st: Any, result: Mapping[str, Any]) -> None:
         delivery = st.session_state.get(delivery_key)
         if not isinstance(delivery, dict):
             report_id = str(result.get("report_id") or result.get("run_key") or "")
-            short_meta = {"report_id": report_id, "public_pdf_name": "kvalitet_verdsettelse.pdf"}
+            short_meta = {"report_id": report_id, "public_pdf_name": "kvalitet_verdsettelse.pdf", "created_at": created_at}
             delivery = {
                 "run_key": result.get("run_key"),
                 "short_pdf": publish_durable_pdf(short_meta, short_pdf),
@@ -513,10 +519,11 @@ def _render_quality_report_choices(st: Any, result: Mapping[str, Any]) -> None:
                     filename="kvalitet_verdsettelse_diagnose.json",
                     mime="application/json",
                     report_id=report_id,
+                    created_at=created_at,
                 ),
             }
             if extended_pdf is not None:
-                extended_meta = {"report_id": report_id, "public_pdf_name": "kvalitet_utvidet_analyse.pdf"}
+                extended_meta = {"report_id": report_id, "public_pdf_name": "kvalitet_utvidet_analyse.pdf", "created_at": created_at}
                 delivery["extended_pdf"] = publish_durable_pdf(extended_meta, extended_pdf)
             try:
                 from quality_report_package import build_manual_report_package
@@ -525,6 +532,7 @@ def _render_quality_report_choices(st: Any, result: Mapping[str, Any]) -> None:
                     filename="kvalitet_siste_manuelle_kjoring.zip",
                     mime="application/zip",
                     report_id=report_id,
+                    created_at=created_at,
                 )
             except Exception:
                 pass

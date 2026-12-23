@@ -62,7 +62,7 @@ def deliver(service, *, now=None):
     from learning_evidence import at
     from learning_observation_engine import load_weekly_reports
     from notifier import send_pushover_alert, normalize_notification_result
-    from public_report_store import publish_durable_pdf
+    from public_report_store import publish_durable_pdf, report_expired
     from report_delivery import public_report_url
 
     now = now or datetime.now(timezone.utc)
@@ -71,7 +71,7 @@ def deliver(service, *, now=None):
         return {'status': 'NO_EVALUATION'}
     week = pointer['id']
     run = service.read_json(pointer['key'])
-    if now - at(run['completed_at']) > timedelta(days=7):
+    if report_expired(run['completed_at'], now=now):
         return {'status': 'EXPIRED'}
     key = ROOT + 'delivery/' + week + '.json'
     record = service.read_json(key)
@@ -89,6 +89,7 @@ def deliver(service, *, now=None):
                           public_pdf_name=legacy.get('public_pdf_name'))
         record = service.write_json_immutable(key, record)
     if record['state'] == 'PREPARED':
+        record['created_at'] = run['completed_at']
         publish_durable_pdf(record, render_pdf(run), document_kind='learning')
         record.update(state='PUBLISHED')
         service.write_json(key, record)

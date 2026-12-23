@@ -1109,7 +1109,7 @@ def generate_weekly_report(*, now: datetime | None = None, notify: bool = True) 
     record["public_json_name"]=f"Ukentlig_laeringsrapport_{week_key}.json"
     payload=json.dumps(record,ensure_ascii=False,separators=(",",":"),default=str).encode("utf-8")
     from public_report_store import publish_durable_file
-    record["public_json_token"]=publish_durable_file(payload,filename=record["public_json_name"],mime="application/json",report_id=report_id)
+    record["public_json_token"]=publish_durable_file(payload,filename=record["public_json_name"],mime="application/json",report_id=report_id,created_at=record["created_at"])
     write_json(WEEKLY_KEY,WEEKLY_PATH,[record]+previous[:51])
     final_status = "COMPLETED" if (not notify or record["notification"].get("sent")) else "PUSHOVER_FAILED"
     state=load_engine_state(); state["weekly"]={"status":final_status,"week_key":week_key,"report_id":report_id,"completed_at":_now_iso(now),"notification":record["notification"]}
@@ -1250,7 +1250,7 @@ def diagnostics()->dict[str,Any]:
 def render_weekly_learning_reports()->None:
     import streamlit as st
     from mobile_file_delivery import render_mobile_file_delivery
-    from public_report_store import load_public_pdf
+    from public_report_store import load_public_pdf, report_expired
     from report_delivery import public_report_url
     st.markdown("##### Ukentlig kontrollert observasjonslæring")
     live=report_control_snapshot()
@@ -1289,7 +1289,7 @@ def render_weekly_learning_reports()->None:
             trun={**latest,"public_report_token":latest.get("technical_report_token")}; url=public_report_url(trun) or f"/?public_report_token={latest.get('technical_report_token')}"
             render_mobile_file_delivery(st,url=url,filename=str(technical.get("filename") or "ukentlig_laeringsrapport_technical.pdf"),label="Åpne teknisk læringsrapport",mime="application/pdf",data=bytes(technical["data"]),key=f"weekly_tech_{latest.get('report_id')}")
     token=str(latest.get("public_json_token") or "")
-    if token:
+    if token and not report_expired(latest.get("created_at")):
         from urllib.parse import urlencode
         base=str(os.getenv("RENDER_EXTERNAL_URL") or os.getenv("REPORT_PUBLIC_BASE_URL") or "").rstrip("/")
         url=f"{base}/?{urlencode({'public_file_token':token})}" if base else f"/?{urlencode({'public_file_token':token})}"
@@ -1304,7 +1304,7 @@ def render_weekly_learning_reports()->None:
             url=public_report_url(baseline) or f"/?public_report_token={baseline.get('public_report_token')}"
             render_mobile_file_delivery(st,url=url,filename=str(baseline_pdf.get("filename") or "historisk_baseline.pdf"),label="Åpne og del historisk baseline",mime="application/pdf",data=bytes(baseline_pdf["data"]),key=f"baseline_main_{baseline.get('report_id')}")
         baseline_json=str(baseline.get("public_json_token") or "")
-        if baseline_json:
+        if baseline_json and not report_expired(baseline.get("created_at")):
             from urllib.parse import urlencode
             base=str(os.getenv("RENDER_EXTERNAL_URL") or os.getenv("REPORT_PUBLIC_BASE_URL") or "").rstrip("/")
             url=f"{base}/?{urlencode({'public_file_token':baseline_json})}" if base else f"/?{urlencode({'public_file_token':baseline_json})}"

@@ -140,6 +140,16 @@ def _jobs(st, data, now):
          next_run=_next_run(now, range(24), (11, 21, 41, 51)), max_age=timedelta(minutes=40))
     _job(st, 'Historikkomprimering', data['compaction'], now,
          next_run=_next_run(now, (4,), (17,)), max_age=timedelta(hours=26))
+    reports = data.get('report_retention') or {}
+    st.markdown('**Rapportopprydding etter 24 timer**')
+    if reports:
+        runs = reports.get('removed', {}).get('market_intelligence', 0)
+        summaries = reports.get('summaries', {}).get('removed', 0)
+        downloads = sum(reports.get(key, {}).get('deleted_payloads', 0) for key in ('public_reports', 'public_files'))
+        st.caption(f'Siste kjøring {_format_time(reports.get("completed_at"))} · '
+                   f'{runs} rapporter, {summaries} sammendrag og {downloads} nedlastinger slettet.')
+    else:
+        st.info('Venter på første registrerte rapportopprydding.')
     totals = data.get('diagnostic_totals', {}).get('streams', {}).values()
     if totals:
         records = format(sum(s.get('rows', 0) for s in totals), ',').replace(',', ' ')
