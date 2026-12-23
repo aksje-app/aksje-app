@@ -140,6 +140,7 @@ def dashboard_data(storage, *, now=None):
     if not storage.using_postgres():
         return None
     from storage_retention import STATE_KEY
+    from services.report_run_retention import RECEIPT_KEY
 
     now = now or datetime.now(timezone.utc)
     with closing(storage._conn()) as connection:
@@ -151,4 +152,5 @@ def dashboard_data(storage, *, now=None):
             return {'current': _measure(cursor, now), 'samples': diagnostics.get('samples', []),
                     'diagnostics': diagnostics, 'compaction': compaction,
                     'diagnostic_totals': _get(cursor, DIAGNOSTIC_TOTALS),
+                    'report_retention': _get(cursor, RECEIPT_KEY),
                     'safe_maintenance': _get(cursor, STATE_KEY)}

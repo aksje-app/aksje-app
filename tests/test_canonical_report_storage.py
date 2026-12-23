@@ -236,6 +236,7 @@ def test_delivery_and_diagnostic_retention_limits_are_unchanged():
 
 
 def test_shared_delivery_retention_preserves_missing_gate_and_newest_complete_reports(pg, monkeypatch):
+    from datetime import datetime, timezone
     from services.report_run_retention import prune
     monkeypatch.setenv('STORAGE_CANONICAL_REPORT_REFERENCES_ENABLED', 'true')
     monkeypatch.setenv('REPORT_RUN_RETENTION_ENABLED', 'true')
@@ -243,7 +244,7 @@ def test_shared_delivery_retention_preserves_missing_gate_and_newest_complete_re
     keys = []
     for index in range(7):
         key, record, delivery_key, delivery = _record('MI-' + str(index))
-        payload = {**record['payload'], 'created_at': f'2026-12-0{index + 1}T10:00:00Z',
+        payload = {**record['payload'], 'created_at': '2026-12-01T10:00:00Z' if index < 2 else '2026-12-03T10:00:00Z',
                    'report_document': {'content': 'report' * 1000}, 'persistence': {'ok': True}}
         if index < 5:
             payload['final_release_gate'] = {'ok': True}
@@ -255,7 +256,7 @@ def test_shared_delivery_retention_preserves_missing_gate_and_newest_complete_re
         archive.append({'run_id': payload['run_id'], 'created_at': payload['created_at'], 'report_state': 'FINAL'})
         keys.append((key, delivery_key))
     pg.write_json('repositories/reports.json', archive)
-    result = prune(storage=pg)
+    result = prune(storage=pg, now=datetime(2026, 12, 3, 20, tzinfo=timezone.utc))
     assert result['removed'] == {'market_intelligence': 2}
     assert all(pg.read_json(key) is not None for key, _ in keys)
     assert all(pg.read_json(keys[index][1]) is None for index in (0, 1))

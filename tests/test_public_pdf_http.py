@@ -20,7 +20,8 @@ def client(monkeypatch):
     payload={'token':TOKEN,'filename':'Rapport æøå.pdf','expires_at':(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),'pdf_base64':base64.b64encode(DATA).decode()}
     monkeypatch.setattr(store,'read_json',lambda key,path,default:payload if key==store._document_key(TOKEN) else default)
     async def page(request):return PlainTextResponse('HTML reserve page')
-    app=Starlette(routes=[Route('/reports/{token}.pdf',pdf_response,methods=['GET','HEAD']),Route('/',page)],middleware=[Middleware(ReportEntryMiddleware)])
+    app=Starlette(routes=[Route('/reports/{token}.pdf',pdf_response,methods=['GET','HEAD']),
+                         Route('/app/static/reports/{path}', page), Route('/',page)],middleware=[Middleware(ReportEntryMiddleware)])
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=port,log_level='error'))
@@ -62,6 +63,17 @@ def test_expiry_checked_on_every_request(client):
     c,payload=client;assert c.get('/reports/'+TOKEN+'.pdf').content==DATA
     payload['expires_at']=(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
     assert c.get('/reports/'+TOKEN+'.pdf').status_code==404
+
+
+def test_existing_static_and_direct_links_obey_24_hours(client):
+    c, payload = client
+    now = datetime.now(timezone.utc)
+    payload['created_at'] = (now - timedelta(hours=23)).isoformat()
+    payload['expires_at'] = (now + timedelta(days=13)).isoformat()
+    static = '/app/static/reports/public_report_' + TOKEN + '.pdf'
+    assert c.get(static).status_code == 200
+    payload['created_at'] = (now - timedelta(hours=24)).isoformat()
+    assert c.get(static).status_code == c.get('/reports/' + TOKEN + '.pdf').status_code == 404
 
 
 def test_storage_outage_is_503_not_html_or_old_cache(client,monkeypatch):
