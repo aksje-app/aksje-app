@@ -213,13 +213,13 @@ def _prune_delivery(storage, index_key, now):
         cursor.execute("""
             WITH victims AS (
                 SELECT name FROM app_kv_store
-                WHERE name >= %s AND name < %s AND name ~ %s
+                WHERE starts_with(name, %s) AND name ~ %s
                   AND (name=ANY(%s) OR (name<>ALL(%s) AND updated_at::timestamptz <= %s))
                 ORDER BY name LIMIT %s FOR UPDATE SKIP LOCKED
             )
             DELETE FROM app_kv_store AS stored USING victims WHERE stored.name=victims.name
             RETURNING stored.name, pg_column_size(stored.payload)
-        """, (prefix + "/", prefix + "0", f'^{prefix}/{TOKEN_PATTERN}[.]json$', expired, live,
+        """, (prefix + "/", f'^{prefix}/{TOKEN_PATTERN}[.]json$', expired, live,
               now - REPORT_LIFETIME, DELETE_BATCH))
         deleted = cursor.fetchall()
         deleted_names = {name for name, _ in deleted}

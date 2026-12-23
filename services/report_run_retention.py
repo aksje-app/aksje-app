@@ -86,12 +86,12 @@ def _prune_summaries(storage, now):
         cur.execute("SET LOCAL statement_timeout = '10s'")
         cur.execute("""WITH expired AS (
                        SELECT name FROM app_kv_store
-                       WHERE name >= %s AND name < %s AND name ~ %s AND updated_at::timestamptz <= %s
+                       WHERE starts_with(name, %s) AND name ~ %s AND updated_at::timestamptz <= %s
                        ORDER BY name LIMIT %s FOR UPDATE SKIP LOCKED
                    )
                    DELETE FROM app_kv_store AS stored USING expired WHERE stored.name=expired.name
                    RETURNING pg_column_size(stored.payload)""",
-                    (SUMMARY_PREFIX, SUMMARY_PREFIX[:-1] + '0',
+                    (SUMMARY_PREFIX,
                      r'^market_intelligence/summaries/[A-Za-z0-9_.-]+[.]json$', now - REPORT_LIFETIME, BATCH_LIMIT))
         sizes = cur.fetchall()
     return {"removed": len(sizes), "deleted_value_bytes": sum(size for size, in sizes),
