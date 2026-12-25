@@ -99,6 +99,37 @@ def test_stale_manifest_does_not_delete_changed_source(pg):
     assert pg.read_json(SOURCE) == [changed]
 
 
+def test_retirement_deletes_only_derived_legacy_shadow_outcomes(pg, monkeypatch):
+    from learning_observation_engine import save_observations
+    from services.learning_outcome_integrity import SOURCE
+    from services.learning_signal_measurement import POLICY
+    from services.legacy_shadow_outcome_retention import RECEIPT, retire
+
+    legacy = {**observation(), 'observation_id': 'LOW2-legacy', 'registered_at': '2026-10-13T07:00:00+00:00'}
+    current = {**legacy, 'observation_id': 'LOW2-current', 'measurement_policy': POLICY}
+    quarantined = {**legacy, 'observation_id': 'LOW2-quarantined', 'status': 'QUARANTINED'}
+    after_cutoff = {**legacy, 'observation_id': 'LOW2-new', 'registered_at': '2026-11-09T00:00:00+00:00'}
+    unknown_date = {**legacy, 'observation_id': 'LOW2-unknown', 'registered_at': '2026-10-13'}
+    retained = [current, quarantined, after_cutoff, unknown_date]
+    recovery = 'controlled_learning/quarantine/outcomes/recovery.json'
+    pg.write_json(SOURCE, [legacy, *retained])
+    pg.write_json(recovery, {'original': True})
+
+    result = retire(pg)
+
+    cleaned = [{**legacy, 'daily_marks': [], 'horizon_measurements': {}}, *retained]
+    assert pg.read_json(SOURCE) == cleaned
+    assert pg.read_json(recovery) == {'original': True}
+    assert result['state'] == 'COMPLETED' and pg.read_json(RECEIPT) == result
+    assert (result['observations'], result['deleted_daily_marks'], result['deleted_horizon_measurements']) == (1, 1, 2)
+    assert result['document_bytes_after'] < result['document_bytes_before']
+    assert retire(pg) == {**result, 'state': 'ALREADY_COMPLETED'}
+    monkeypatch.setattr('services.storage_service.get_storage_service', lambda: pg)
+    save_observations([legacy, *retained])
+    after_stale_writer = {row['observation_id']: row for row in pg.read_json(SOURCE)}
+    assert after_stale_writer == {row['observation_id']: row for row in cleaned}
+
+
 def test_stale_observation_writer_cannot_resurrect_quarantined_results(pg, monkeypatch):
     import learning_observation_engine as engine
     import services.storage_service as stores

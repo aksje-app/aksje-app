@@ -32,6 +32,13 @@ def main():
                 storage=storage, source=report_run_retention.MAINTENANCE_SOURCE)
         except Exception as error:
             result['report_run_retention'] = {'state': 'FAILED', 'error_type': type(error).__name__}
+    if os.getenv('LEGACY_SHADOW_OUTCOME_RETIREMENT') == 'true':
+        from services.legacy_shadow_outcome_retention import retire
+
+        try:
+            result['legacy_shadow_outcomes'] = retire(storage, now=started)
+        except Exception as error:
+            result['legacy_shadow_outcomes'] = {'state': 'FAILED', 'error_type': type(error).__name__}
     return result
 
 
@@ -47,5 +54,6 @@ if __name__ == '__main__':
     resource.setrlimit(resource.RLIMIT_CPU, (35, 40))
     result = main()
     print(json.dumps(result))
-    if (result.get('report_run_retention') or {}).get('state') == 'FAILED':
+    if any((result.get(key) or {}).get('state') == 'FAILED'
+           for key in ('report_run_retention', 'legacy_shadow_outcomes')):
         sys.exit(1)
