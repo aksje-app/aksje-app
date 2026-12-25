@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from services.shadow_daily_guard import evaluate, send_daily_if_due
+from services.learning_independent_verification import KEY as PRICES
 from services.learning_measurement_audit import KEY as AUDIT
 
 
@@ -44,6 +45,12 @@ def test_daily_message_uses_production_audit_and_withholds_pooled_return():
                      '20': {'checked': 82, 'missing': 1}, '60': {}},
         'coverage': {'missing_source_labels': 276}, 'errors': {},
         'checked_pairs_20d': 0, 'registered_parameter_inputs': 0,
+    }}, PRICES: {'latest': {
+        'status': 'HISTORICAL_PAIR_GROSS_VERIFIED', 'checked_at': now.isoformat(),
+        'prospective_pairs': 2, 'prospective_20d_pairs': 0,
+        'prospective_20d_progress': [{'candidate': 'EQNR.OL', 'control': 'AKRBP.OL',
+                                      'outcome_date': '2027-01-21', 'status': 'WAITING_FOR_20D_CLOSE'}],
+        'evidence': {'mode': 'REPLAY', 'horizon_days': 20, 'independent_pair_difference_pp': '27.246243'},
     }}, 'controlled_learning/acceptance_latest.json': {
         'strategy_readiness': 'VALIDATED', 'evaluated_at': now.isoformat(),
     }}
@@ -67,11 +74,27 @@ def test_daily_message_uses_production_audit_and_withholds_pooled_return():
         assert 'venter på registrerte datakilder' in text
         assert 'Nye observasjoner 1 · Nye målinger 2' in text and '98/96/82/0' in text
         assert '+4.31' not in text and len(text) < 900
+        assert '2 koblede par · 0 med to 20-dagersmålinger' in text
+        assert 'EQNR.OL og AKRBP.OL. Planlagt 20. børsdag 21.01.2027' in text
+        assert '27,25' not in text
 
         outdated = send_daily_if_due(now=now + timedelta(days=5))
         assert not outdated['measurement_audit']['fresh']
         assert 'utdatert' in sender.call_args.args[0]
         assert '276 målinger etterprøvd' not in sender.call_args.args[0]
+
+
+def test_daily_message_reports_actual_candidate_and_control_returns():
+    from services.shadow_daily_guard import _message
+
+    result = _message({'failures': [], 'independent_check': {
+        'fresh': True, 'status': 'PROSPECTIVE_PAIR_GROSS_VERIFIED',
+        'prospective_pairs': 2, 'prospective_20d_pairs': 1,
+        'evidence': {'mode': 'PROSPECTIVE', 'horizon_days': 20, 'independent_pair_difference_pp': '-12.193822',
+                     'instruments': [{'ticker': 'AAPL', 'external_prices': {'return_pct': '2.95'}},
+                                     {'ticker': 'PLTR', 'external_prices': {'return_pct': '15.143822'}}]},
+    }})
+    assert 'AAPL +2,95 % · kontroll PLTR +15,14 % · forskjell -12,19 pp brutto' in result
 
 
 def test_successful_delivery_records_receipt():

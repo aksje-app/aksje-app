@@ -23,6 +23,8 @@ RETURN_TOLERANCE_PP = Decimal('0.10')
 OPEN_TOLERANCE = Decimal('0.01')
 HORIZONS = ('20', '5', '1', '60')
 MAX_REPORTS = 3
+MAX_PAIR_PROGRESS = 8
+COMPLETE_SIGNAL_PROVENANCE = 'IMMUTABLE_SIGNAL_CENSUS_AND_FROZEN_SNAPSHOTS'
 
 
 class Unavailable(Exception):
@@ -264,7 +266,7 @@ def _source_report(storage, rows, signal):
     if (len(matches) != 1 or matches[0].get('group') != target['group']
             or _time(matches[0]['signal_at']) != signal or matches[0].get('is_executed_trade') is not False):
         raise Inconsistent('SOURCE_REPORT_SIGNAL_MISMATCH')
-    return 'IMMUTABLE_SIGNAL_CENSUS_AND_FROZEN_SNAPSHOTS'
+    return COMPLETE_SIGNAL_PROVENANCE
 
 
 def _nok_costs(storage, measures, independent, opening):
@@ -294,16 +296,8 @@ def _nok_costs(storage, measures, independent, opening):
             'contract_sha256': contract['sha256'], 'observations': outcomes}
 
 
-def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
-    signal = _time(rows[0]['entry_at'])
-    market = rows[0]['market']
-    currency_name = CURRENCIES[market]
-    provider = PROVIDER if market == 'USA' else NORDIC_PROVIDER
-    dates, opening, closing = calendar(signal, horizon, market)
-    start, end = dates[0].isoformat(), dates[-1].isoformat()
-    if closing + timedelta(minutes=15) > now:
-        raise Inconsistent('OUTCOME_BEFORE_EXCHANGE_CLOSE')
-    if mode == 'PROSPECTIVE' and any(not signal <= _time(row['registered_at']) < opening for row in rows):
+def _registration_provenance(storage, rows, signal, opening, *, prospective):
+    if prospective and any(not signal <= _time(row['registered_at']) < opening for row in rows):
         raise Inconsistent('PAIR_NOT_REGISTERED_BEFORE_ENTRY')
     for row in rows:
         snapshot = dict(row['decision_snapshot'])
@@ -313,7 +307,53 @@ def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
                 or snapshot.get('market') != row['market'] or snapshot.get('group') != row['group']
                 or str(snapshot.get('sector') or '').strip().casefold() != _key(row)[-1]):
             raise Inconsistent('FROZEN_SIGNAL_MISMATCH')
-    provenance = _source_report(storage, rows, signal)
+    return _source_report(storage, rows, signal)
+
+
+def _has_20d_readings(pair):
+    return all('20' in (row.get('horizon_measurements') or {}) for row in pair)
+
+
+def _pair_progress(storage, pairs, *, now, calendar):
+    # Give the earliest unfinished pairs priority within the log budget.
+    ordered = sorted(pairs, key=lambda pair: (_has_20d_readings(pair), pair[0]['entry_at'], pair[0]['observation_id']))
+    progress = []
+    for pair in ordered[:MAX_PAIR_PROGRESS]:
+        target, control = pair
+        evidence = {'candidate': target['ticker'], 'control': control['ticker'], 'market': target['market'],
+                    'source_report_id': _key(target)[0]}
+        try:
+            signal = _time(target['entry_at'])
+            dates, opening, closing = calendar(signal, '20', target['market'])
+            ready_at = closing + timedelta(minutes=15)
+            evidence.update(entry_date=dates[0].isoformat(), outcome_date=dates[-1].isoformat(),
+                            ready_at=ready_at.isoformat(),
+                            registered_at=[_time(row['registered_at']).isoformat() for row in pair])
+            provenance = _registration_provenance(storage, pair, signal, opening, prospective=True)
+            if provenance != COMPLETE_SIGNAL_PROVENANCE:
+                evidence['status'] = 'SOURCE_REPORT_MISSING'
+            elif now < ready_at:
+                evidence['status'] = 'WAITING_FOR_20D_CLOSE'
+            elif _has_20d_readings(pair):
+                evidence['status'] = 'READY_FOR_INDEPENDENT_CHECK'
+            else:
+                evidence['status'] = 'OVERDUE_20D_READING'
+        except (Unavailable, ValueError, TypeError, KeyError) as exc:
+            evidence.update(status='REGISTRATION_CHECK_FAILED', reason=str(exc) if isinstance(exc, (Unavailable, Inconsistent)) else type(exc).__name__)
+        progress.append(evidence)
+    return progress
+
+
+def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
+    signal = _time(rows[0]['entry_at'])
+    market = rows[0]['market']
+    currency_name = CURRENCIES[market]
+    provider = PROVIDER if market == 'USA' else NORDIC_PROVIDER
+    dates, opening, closing = calendar(signal, horizon, market)
+    start, end = dates[0].isoformat(), dates[-1].isoformat()
+    if closing + timedelta(minutes=15) > now:
+        raise Inconsistent('OUTCOME_BEFORE_EXCHANGE_CLOSE')
+    provenance = _registration_provenance(storage, rows, signal, opening, prospective=mode == 'PROSPECTIVE')
     checks, measures = [], []
     for row in rows:
         entry = row['entry_reference']
@@ -360,7 +400,7 @@ def _verify(storage, rows, horizon, mode, *, now, prices, calendar):
         result['cost_status'] = costs['status']
     if not all(check['within_tolerance'] for check in checks):
         result['status'] = 'PRICE_OR_RETURN_DISAGREEMENT'
-    elif mode == 'PROSPECTIVE' and provenance == 'IMMUTABLE_SIGNAL_CENSUS_AND_FROZEN_SNAPSHOTS':
+    elif mode == 'PROSPECTIVE' and provenance == COMPLETE_SIGNAL_PROVENANCE:
         result['status'] = 'PROSPECTIVE_PAIR_GROSS_VERIFIED'
     else:
         result['status'] = {'PROSPECTIVE': 'SOURCE_REPORT_MISSING', 'REPLAY': 'HISTORICAL_PAIR_GROSS_VERIFIED',
@@ -378,6 +418,7 @@ def verify(storage, *, now, prices=None, calendar=trading_window):
                'prospective_pairs': len(prospective),
                'prospective_pairs_by_market': dict(Counter(pair[0]['market'] for pair in prospective)),
                'prospective_20d_pairs': sum(horizon == '20' for horizon, _ in ready),
+               'prospective_20d_progress': _pair_progress(storage, prospective, now=now, calendar=calendar),
                'scope': 'LISTING_CURRENCY_GROSS_AND_DOCUMENTED_NOK_MODEL_COSTS',
                'return_tolerance_pp': str(RETURN_TOLERANCE_PP), 'opening_tolerance': str(OPEN_TOLERANCE)}
     attempts = []
@@ -407,14 +448,23 @@ def run_due(storage, *, now=None):
     day = now.astimezone(OSLO).date()
     state = storage.read_json(KEY, {}) or {}
     previous = state.get('latest') or {}
-    if previous.get('method') == METHOD and (previous.get('day') == day.isoformat() or day.weekday() not in DAYS):
+    if (previous.get('method') == METHOD and 'prospective_20d_progress' in previous
+            and (previous.get('day') == day.isoformat() or day.weekday() not in DAYS)):
         return {'status': 'NOT_DUE'}
     try:
         result = verify(storage, now=now)
     except Exception as exc:
-        result = {'status': 'VERIFICATION_FAILED', 'error_type': type(exc).__name__}
+        result = {'status': 'VERIFICATION_FAILED', 'error_type': type(exc).__name__, 'prospective_20d_progress': []}
     result.update(method=METHOD, day=day.isoformat(), checked_at=now.isoformat(),
                   commit=current_runtime_identity('learning')['commit'])
-    storage.mutate_json(KEY, lambda current: {'latest': result,
-        'history': [*(current or {}).get('history', [])[-11:], result]}, default={})
+    def record(current):
+        current = current or {}
+        first = current.get('first_verified_20d')
+        if (not first and result['status'] == 'PROSPECTIVE_PAIR_GROSS_VERIFIED'
+                and result['evidence']['horizon_days'] == 20):
+            first = {key: result[key] for key in ('evidence', 'checked_at', 'commit')}
+        return {'latest': result, 'history': [*current.get('history', [])[-11:], result],
+                'first_verified_20d': first}
+
+    storage.mutate_json(KEY, record, default={})
     return result
