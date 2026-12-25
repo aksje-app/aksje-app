@@ -4,6 +4,7 @@ from datetime import datetime, date, timezone, timedelta, time
 from zoneinfo import ZoneInfo
 from durable_runtime import read_events, read_json, write_json
 from local_time import pushover_time
+from services.learning_independent_verification import KEY as INDEPENDENT_CHECK
 from services.learning_measurement_audit import HORIZONS, KEY as MEASUREMENT_AUDIT
 from storage_architecture import runtime_data_path
 
@@ -45,8 +46,8 @@ def _activity_floor(now, schedules):
     return min(normal, max(expected_days)) if expected_days else normal
 
 
-def _latest_measurement_audit(now):
-    state = read_json(MEASUREMENT_AUDIT, runtime_data_path(*MEASUREMENT_AUDIT.split('/')), {})
+def _latest_check(key, now):
+    state = read_json(key, runtime_data_path(*key.split('/')), {})
     latest = state.get('latest') if isinstance(state, dict) else None
     if not isinstance(latest, dict):
         return {}
@@ -122,7 +123,7 @@ def evaluate(now=None):
     latest = max(expected_evaluated, key=lambda r: str(r.get("at") or ""), default={})
     production_changed = any(r.get("production_changed") is True for r in window)
     if production_changed: failures.append("Uventet endring i produksjon registrert")
-    measurement_audit = _latest_measurement_audit(now)
+    measurement_audit = _latest_check(MEASUREMENT_AUDIT, now)
     ready = (acceptance.get('strategy_readiness') == 'VALIDATED' and measurement_audit.get('fresh')
              and measurement_audit.get('status') == 'BESTÅTT')
     status = 'RØD' if failures else 'GRØNN' if ready else 'GUL'
@@ -138,7 +139,8 @@ def evaluate(now=None):
             "last_evaluation_at": latest.get('at'),
             "strategy_readiness": acceptance.get("strategy_readiness", "UKJENT"),
             "production_changed": production_changed, "learning_progress": progress,
-            "measurement_audit": measurement_audit}
+            "measurement_audit": measurement_audit,
+            "independent_check": _latest_check(INDEPENDENT_CHECK, now)}
 
 
 def _measurement_summary(audit):
@@ -171,6 +173,46 @@ def _measurement_summary(audit):
     return lines
 
 
+def _pair_summary(check):
+    if not check:
+        return []
+    if not check['fresh']:
+        return ['Uavhengig parkontroll · siste kontroll er utdatert.']
+    if check.get('status') == 'VERIFICATION_FAILED':
+        return ['Uavhengig parkontroll · kontrollen feilet.']
+    count = check.get('prospective_pairs', 0)
+    mature = check.get('prospective_20d_pairs', 0)
+    lines = [f'Framoverskuende test · {count} koblede par · {mature} med to 20-dagersmålinger.']
+    evidence = check.get('evidence') or {}
+    if evidence.get('mode') == 'PROSPECTIVE' and evidence.get('horizon_days') == 20:
+        if check.get('status') == 'PROSPECTIVE_PAIR_GROSS_VERIFIED':
+            def signed(value):
+                return f'{float(value):+.2f}'.replace('.', ',')
+
+            candidate, control = evidence['instruments']
+            lines.append(f"Verifisert 20-dagerspar · {candidate['ticker']} {signed(candidate['external_prices']['return_pct'])} % · "
+                         f"kontroll {control['ticker']} {signed(control['external_prices']['return_pct'])} % · "
+                         f"forskjell {signed(evidence['independent_pair_difference_pp'])} pp brutto.")
+            return lines
+        lines.append('20-dagerskontrollen fant avvik eller manglet kildebevis. Se detaljer i Learning 2.0.')
+        return lines
+    progress = check.get('prospective_20d_progress') or []
+    next_pair = next((pair for pair in progress if pair.get('status') == 'WAITING_FOR_20D_CLOSE'), None)
+    if any(pair.get('status') == 'OVERDUE_20D_READING' for pair in progress):
+        lines.append('Minst ett par har passert 20 børsdager og mangler en forfalt måling.')
+    elif mature and check.get('status') == 'INDEPENDENT_SOURCE_UNAVAILABLE':
+        lines.append('Uavhengig kilde mangler kurser for å bekrefte 20-dagersmålingene.')
+    elif mature:
+        lines.append('20-dagersmålinger er lagret og venter på bekreftelse fra uavhengig kilde.')
+    elif next_pair:
+        due = date.fromisoformat(next_pair['outcome_date']).strftime('%d.%m.%Y')
+        lines.append(f"Registrering før børsåpning bekreftet for {next_pair['candidate']} og "
+                     f"{next_pair['control']}. Planlagt 20. børsdag {due}.")
+    elif count:
+        lines.append('Registrering før børsåpning er ennå ikke bekreftet. Se detaljer i Learning 2.0.')
+    return lines
+
+
 def _message(report):
     failures = report['failures']
     if failures:
@@ -187,7 +229,8 @@ def _message(report):
     counts = '/'.join(str(measured.get(day, 0)) for day in HORIZONS)
     activity = (f"Siste 24 timer · Nye observasjoner {report.get('new_observations', '–')} · "
                 f"Nye målinger {report.get('new_measurements', '–')}.")
-    return '\n'.join([operations, '', *_measurement_summary(report.get('measurement_audit')), '', activity,
+    return '\n'.join([operations, '', *_measurement_summary(report.get('measurement_audit')),
+                      *_pair_summary(report.get('independent_check')), '', activity,
                       f'Målt etter 1/5/20/60 børsdager · {counts}.', '',
                       'Detaljer i Learning 2.0 → Datakontroll for Shadow-målinger.'])
 

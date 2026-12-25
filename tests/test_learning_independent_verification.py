@@ -75,7 +75,14 @@ def test_report_to_postgres_to_separate_price_source(pg, monkeypatch, tmp_path):
          'autonomy_outcome_code': 'OBSERVE', 'raw': {'last_price': 200, 'currency': 'USD'}},
     ]}
     assert engine.register_report_observations(report, now=checks._time(SIGNAL))['created_by_group']['MATCHED_CONTROL'] == 1
-    assert checks.verify(pg, now=AT)['status'] == 'NO_MATURE_PAIR_OR_OBSERVATION'
+    waiting = checks.verify(pg, now=AT)
+    assert waiting['status'] == 'NO_MATURE_PAIR_OR_OBSERVATION'
+    first_pair, = waiting['prospective_20d_progress']
+    assert first_pair['status'] == 'WAITING_FOR_20D_CLOSE'
+    assert first_pair['registered_at'] == [SIGNAL, SIGNAL]
+    assert first_pair['candidate'] == 'AAPL' and first_pair['control'] == 'PLTR'
+    assert first_pair['entry_date'] == DAYS[0]
+    assert first_pair['outcome_date'] == '2027-01-13'
 
     # The production calculation's input is a separate fixture from the Nasdaq wire fixture.
     primary = {}
@@ -115,7 +122,9 @@ def test_report_to_postgres_to_separate_price_source(pg, monkeypatch, tmp_path):
     too_late = deepcopy(stored)
     next(row for row in too_late if row['ticker'] == 'PLTR')['registered_at'] = '2026-12-15T14:31:00+00:00'
     pg.write_json(checks.SOURCE, too_late)
-    assert checks.verify(pg, now=AT)['evidence']['reason'] == 'PAIR_NOT_REGISTERED_BEFORE_ENTRY'
+    late = checks.verify(pg, now=AT)
+    assert late['evidence']['reason'] == 'PAIR_NOT_REGISTERED_BEFORE_ENTRY'
+    assert late['prospective_20d_progress'][0]['reason'] == 'PAIR_NOT_REGISTERED_BEFORE_ENTRY'
 
     unlinked = deepcopy(stored)
     next(row for row in unlinked if row['ticker'] == 'PLTR').pop('matched_observation_id')
@@ -125,6 +134,26 @@ def test_report_to_postgres_to_separate_price_source(pg, monkeypatch, tmp_path):
     assert replay['prospective_pairs'] == 0
     assert pg.read_json(checks.SOURCE) == unlinked
     assert json.loads(json.dumps(receipt)) == receipt
+
+    dates, _, closing = checks.trading_window(checks._time(SIGNAL), '20')
+    audit_at = closing + timedelta(days=1)
+    pg.write_json(checks.SOURCE, stored)
+    overdue = checks._pair_progress(pg, checks._options(stored)[0], now=audit_at, calendar=checks.trading_window)
+    assert overdue[0]['status'] == 'OVERDUE_20D_READING'
+    complete_series = {ticker: [{**rows[0], 'date': day.isoformat()} for day in dates]
+                       for ticker, rows in primary.items()}
+    engine.evaluate_observations(lambda *args: complete_series, now=audit_at)
+    external = {'AAPL': {'entry': '332.21', 'return_pct': '2.949941302188375'},
+                'PLTR': {'entry': '179.81', 'return_pct': '15.143763972026027'}}
+    monday = audit_at + timedelta(days=(7 - audit_at.weekday()) % 7)
+    with monkeypatch.context() as ctx:
+        original_verify = checks.verify
+        ctx.setattr(checks, 'verify', lambda storage, now: original_verify(
+            storage, now=now, prices=lambda ticker, _: external[ticker]))
+        complete = checks.run_due(pg, now=monday)
+        assert complete['status'] == 'PROSPECTIVE_PAIR_GROSS_VERIFIED'
+        assert complete['evidence']['horizon_days'] == 20
+        assert pg.read_json(checks.KEY)['first_verified_20d']['evidence'] == complete['evidence']
 
 
 def test_nordic_ohlc_and_adjusted_prices_from_independent_source(monkeypatch):

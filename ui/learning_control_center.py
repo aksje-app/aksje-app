@@ -105,7 +105,8 @@ def render_learning_control_center(namespace='learning', *, service=None):
             st.caption('Kontrollen bruker lagrede kildepriser og børskalender. Den kjøres mandag, onsdag og fredag.')
         else:
             st.info('Første datakontroll venter på Learning-jobben.')
-        independent = (service.read_json(PRICE_AUDIT, {}) or {}).get('latest') or {}
+        price_audit = service.read_json(PRICE_AUDIT, {}) or {}
+        independent = price_audit.get('latest') or {}
         if independent:
             st.markdown('**Uavhengig priskontroll**')
             labels = {'PROSPECTIVE_PAIR_GROSS_VERIFIED': 'Registrert par kontrollert',
@@ -122,6 +123,24 @@ def render_learning_control_center(namespace='learning', *, service=None):
             if 'prospective_pairs' in independent:
                 st.caption(f"Registrerte par {independent['prospective_pairs']} · "
                            f"Par med 20 børsdager {independent.get('prospective_20d_pairs', independent.get('prospective_us_20d_pairs', 0))}")
+            progress = independent.get('prospective_20d_progress') or []
+            if progress:
+                pair_status = {'WAITING_FOR_20D_CLOSE': 'Registrert før åpning, venter på 20. børsdag',
+                               'READY_FOR_INDEPENDENT_CHECK': 'Begge målinger lagret',
+                               'OVERDUE_20D_READING': 'Forfalt måling mangler',
+                               'SOURCE_REPORT_MISSING': 'Mangler opprinnelig signalkvittering',
+                               'REGISTRATION_CHECK_FAILED': 'Kunne ikke bekrefte registreringen'}
+                st.table([{'Kandidat': row['candidate'], 'Kontroll': row['control'],
+                           '20. børsdag': row.get('outcome_date') or '–',
+                           'Status': ('Registrert etter åpning eller før signalet'
+                                      if row.get('reason') == 'PAIR_NOT_REGISTERED_BEFORE_ENTRY'
+                                      else pair_status.get(row['status'], row['status']))} for row in progress])
+            first = (price_audit.get('first_verified_20d') or {}).get('evidence') or {}
+            if first:
+                selected, control = first['instruments']
+                difference = f"{float(first['independent_pair_difference_pp']):+.2f}".replace('.', ',')
+                st.caption(f"Første verifiserte 20-dagerspar · {selected['ticker']} og {control['ticker']} · "
+                           f"{difference} pp brutto · {first['exit_date']}")
             evidence = independent.get('evidence') or {}
             if evidence.get('instruments'):
                 provider = evidence.get('provider') or 'Nasdaq'
