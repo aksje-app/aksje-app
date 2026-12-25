@@ -7,12 +7,13 @@ import json
 from services.learning_outcome_integrity import MAX_BYTES, SOURCE, STATUS as QUARANTINED
 
 
-RECEIPT = 'maintenance/legacy_shadow_outcome_retirement.json'
+RECEIPT = 'maintenance/legacy_shadow_outcome_retirement_v2.json'
 LEGACY_END = datetime(2026, 11, 9, tzinfo=timezone.utc)
 
 
 def _is_legacy_reference(row):
-    if (not str(row.get('observation_id') or '').startswith('LOW2-')
+    # The original registration used LOW-. The corrected method introduced LOW2-.
+    if (not str(row.get('observation_id') or '').startswith('LOW-')
             or row.get('measurement_policy') is not None
             or row.get('status') == QUARANTINED or row.get('outcome_quarantine')
             or not isinstance(row.get('decision_snapshot'), dict)):

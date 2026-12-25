@@ -105,21 +105,25 @@ def test_retirement_deletes_only_derived_legacy_shadow_outcomes(pg, monkeypatch)
     from services.learning_signal_measurement import POLICY
     from services.legacy_shadow_outcome_retention import RECEIPT, retire
 
-    legacy = {**observation(), 'observation_id': 'LOW2-legacy', 'registered_at': '2026-10-13T07:00:00+00:00'}
+    legacy = {**observation(), 'observation_id': 'LOW-MI-20261013-081520-A-STRICT', 'registered_at': '2026-10-13T07:00:00+00:00'}
     current = {**legacy, 'observation_id': 'LOW2-current', 'measurement_policy': POLICY}
-    quarantined = {**legacy, 'observation_id': 'LOW2-quarantined', 'status': 'QUARANTINED'}
-    after_cutoff = {**legacy, 'observation_id': 'LOW2-new', 'registered_at': '2026-11-09T00:00:00+00:00'}
-    unknown_date = {**legacy, 'observation_id': 'LOW2-unknown', 'registered_at': '2026-10-13'}
-    retained = [current, quarantined, after_cutoff, unknown_date]
+    current_without_label = {**legacy, 'observation_id': 'LOW2-current-without-label'}
+    quarantined = {**legacy, 'observation_id': 'LOW-quarantined', 'status': 'QUARANTINED'}
+    after_cutoff = {**legacy, 'observation_id': 'LOW-new', 'registered_at': '2026-11-09T00:00:00+00:00'}
+    unknown_date = {**legacy, 'observation_id': 'LOW-unknown', 'registered_at': '2026-10-13'}
+    retained = [current, current_without_label, quarantined, after_cutoff, unknown_date]
     recovery = 'controlled_learning/quarantine/outcomes/recovery.json'
     pg.write_json(SOURCE, [legacy, *retained])
     pg.write_json(recovery, {'original': True})
+    first_attempt = 'maintenance/legacy_shadow_outcome_retirement.json'
+    pg.write_json(first_attempt, {'state': 'COMPLETED', 'observations': 0})
 
     result = retire(pg)
 
     cleaned = [{**legacy, 'daily_marks': [], 'horizon_measurements': {}}, *retained]
     assert pg.read_json(SOURCE) == cleaned
     assert pg.read_json(recovery) == {'original': True}
+    assert pg.read_json(first_attempt) == {'state': 'COMPLETED', 'observations': 0}
     assert result['state'] == 'COMPLETED' and pg.read_json(RECEIPT) == result
     assert (result['observations'], result['deleted_daily_marks'], result['deleted_horizon_measurements']) == (1, 1, 2)
     assert result['document_bytes_after'] < result['document_bytes_before']
