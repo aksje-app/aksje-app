@@ -105,6 +105,9 @@ def test_final_report_to_postgres_to_independent_costed_outcomes(pg, monkeypatch
 def test_late_and_undocumented_signals_are_counted_and_excluded(pg, monkeypatch):
     rows = [_candidate('LATE.OL'), _candidate('UNCERTAIN.OL')]
     report = _report(monkeypatch, rows)
+    blocked = _report(monkeypatch, [_candidate('BLOCKED.OL')], identifier='MI-BLOCKED')
+    blocked['candidate_actionability']['buy_ready_count'] = 0
+    assert timing.register(blocked, storage=pg, now=SIGNAL)['status'] == 'BLOCKED_REPORT_DATA'
     rows[1]['actionability']['receipt_sha256'] = 'different'
     _, future = timing._window(SIGNAL)
     capture = timing.register(report, storage=pg, now=future[0][1])

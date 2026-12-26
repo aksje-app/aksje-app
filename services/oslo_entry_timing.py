@@ -56,9 +56,17 @@ def register(run, *, storage, now=None):
     registered = now or datetime.now(timezone.utc)
     if not stamp(run['created_at']) <= signal <= registered:
         raise ValueError('Invalid point-in-time report registration')
-    ready = [candidate for candidate in run.get('candidates', [])
-             if (candidate.get('actionability') or {}).get('buy_ready') is True
-             and str(candidate.get('ticker') or '').upper().endswith('.OL')]
+    report_id = run['run_id']
+    control = dict(run.get('candidate_actionability') or {})
+    control_checksum = control.pop('control_sha256', None)
+    all_ready = [candidate for candidate in run.get('candidates', [])
+                 if (candidate.get('actionability') or {}).get('buy_ready') is True]
+    has_census = (control.get('report_id') == report_id and control_checksum == _checksum(control)
+                  and control.get('buy_ready_count') == len(all_ready))
+    market_available = 'NORGE' not in ((run.get('data_quality') or {}).get('failed_markets') or [])
+    ready = []
+    if has_census and market_available:
+        ready = [candidate for candidate in all_ready if str(candidate.get('ticker') or '').upper().endswith('.OL')]
     oslo = [candidate for candidate in ready if _is_oslo(candidate)]
     actions = {}
     for candidate in oslo:
@@ -77,7 +85,6 @@ def register(run, *, storage, now=None):
                 raise ValueError('Conflicting buy-ready receipts for Oslo candidate')
             actions[ticker] = evidence, first_seen
     tickers = sorted(actions)
-    report_id = run['run_id']
     capture = {'report_id': report_id, 'signal_at': signal.isoformat(), 'eligible': len(tickers),
                'excluded_listing': len(ready) - len(oslo), 'excluded_evidence': len(oslo) - len(tickers),
                'registered': 0, 'late': 0,
@@ -111,7 +118,7 @@ def register(run, *, storage, now=None):
                    'outcome_days': [day[0] for day in future]}
             state['opportunities'][key] = {**row, 'signal_sha256': digest(row)}
             capture['registered'] += 1
-        capture['status'] = 'RECORDED'
+        capture['status'] = 'RECORDED' if has_census and market_available else 'BLOCKED_REPORT_DATA'
         state['last_capture'] = capture
         state['recent_reports'] = [*state['recent_reports'], report_id][-128:]
         return state

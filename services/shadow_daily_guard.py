@@ -238,6 +238,8 @@ def _message(report):
     if timing:
         entry_lines.append(f"Inngangstest Oslo · {timing['verified']}/{timing['registered']} verifisert · "
                            f"{timing['due_without_result']} forfalt uten resultat.")
+        if (timing.get('last_capture') or {}).get('status') == 'BLOCKED_REPORT_DATA':
+            entry_lines.append('Siste Oslo-rapport manglet godkjent kandidat- eller markedsgrunnlag.')
         if timing['verified']:
             difference = f"{timing['difference_pp']:+.2f}".replace('.', ',')
             entry_lines.append(f"Venteregel {difference} pp mot neste åpning etter modellkostnader · "

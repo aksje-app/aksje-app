@@ -99,7 +99,9 @@ def render_learning_control_center(namespace='learning', *, service=None):
         st.write(f"{timing['registered']} registrert · {timing['waiting']} venter på 20. børsdag · "
                  f"{timing['verified']} verifisert · {timing['due_without_result']} forfalt uten verifisert resultat")
         capture = timing['last_capture']
-        if capture:
+        if capture and capture['status'] == 'BLOCKED_REPORT_DATA':
+            st.warning(f"Siste Oslo-rapport {capture['report_id']} manglet godkjent kandidat- eller markedsgrunnlag.")
+        elif capture:
             st.caption(f"Siste Oslo-rapport {capture['report_id']} · {capture['eligible']} kvalifiserte kjøpssignaler · "
                        f"{capture['registered']} lagt til · {capture['overlapping']} hadde allerede en åpen måleperiode.")
             if capture['excluded_listing'] or capture['excluded_evidence'] or capture['late'] or capture['capacity']:
