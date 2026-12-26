@@ -74,11 +74,29 @@ def test_final_report_to_postgres_to_independent_costed_outcomes(pg, monkeypatch
     pg.write_json(COST_KEY, make_contract(at=start, commit='a' * 40))
     pg.write_json(DEFINITION_KEY, _definition('a' * 40))
     primary, alternate = _providers(series)
+    first_open = timing.advance(pg, now=SIGNAL + timedelta(hours=1), prices=primary, alternate=alternate)
+    assert first_open['prepared'] == 2
+    prepared = timing.advance(pg, now=SIGNAL + timedelta(hours=2), prices=primary, alternate=alternate)
+    assert prepared['prepared'] == 3 and prepared['verified'] == 0
     state = pg.read_json(timing.KEY)
     assert timing.summarize(state, now=ready - timedelta(seconds=1))['waiting'] == 3
     sample = next(iter(state['opportunities'].values()))
     with pytest.raises(ValueError, match='twentieth session'):
         timing.measure(sample, now=ready - timedelta(seconds=1), contract=None, prices=primary, alternate=alternate)
+    old_plan = sample['opening_plan']
+    assert datetime.fromisoformat(old_plan['captured_at']) < datetime.fromisoformat(sample['entry_at'])
+    no_plan = {**sample, 'opening_plan': None}
+    with pytest.raises(timing.Unavailable, match='LIMIT_NOT_FROZEN_BEFORE_OPEN'):
+        timing.measure(no_plan, now=ready, contract=None, prices=primary, alternate=alternate)
+
+    def revised(market, ticker, dates):
+        symbol, url, quotes = primary(market, ticker, dates)
+        opening, high, low, close, adj = quotes[dates[1]]
+        quotes[dates[1]] = opening, high + 15, low, close, adj
+        return symbol, url, quotes
+
+    with pytest.raises(timing.Inconsistent, match='PREOPEN_PRICE_BASIS_REVISED'):
+        timing.measure(sample, now=ready, contract=pg.read_json(COST_KEY), prices=revised, alternate=alternate)
 
     _, mismatched = _providers(series, wrong_open=True)
     for _ in range(3):

@@ -98,6 +98,9 @@ def render_learning_control_center(namespace='learning', *, service=None):
                    'tidligere 20-dagerstopp pluss 1,5 ATR. Venteregelen får tre åpninger. Begge måles til samme 20. børsdag.')
         st.write(f"{timing['registered']} registrert · {timing['waiting']} venter på 20. børsdag · "
                  f"{timing['verified']} verifisert · {timing['due_without_result']} forfalt uten verifisert resultat")
+        if timing['registered']:
+            st.caption(f"{timing['prepared']} med prisgrense lagret før åpning · "
+                       f"{timing['missing_preopen_plan']} manglet prisgrense da børsen åpnet.")
         capture = timing['last_capture']
         if capture and capture['status'] == 'BLOCKED_REPORT_DATA':
             st.warning(f"Siste Oslo-rapport {capture['report_id']} manglet godkjent kandidat- eller markedsgrunnlag.")
@@ -123,6 +126,8 @@ def render_learning_control_center(namespace='learning', *, service=None):
                       'NORDIC_SESSION_GAP': 'Den primære kurskilden mangler børsdager',
                       'INDEPENDENT_SESSIONS_MISSING': 'Den andre kurskilden mangler børsdager',
                       'UNQUALIFIED_COST_CONTRACT': 'Mangler godkjent kostnadsmodell fra før inngang',
+                      'LIMIT_NOT_FROZEN_BEFORE_OPEN': 'Prisgrensen ble ikke lagret før åpning',
+                      'PREOPEN_PRICE_BASIS_REVISED': 'Kursgrunnlaget har endret seg siden prisgrensen ble lagret',
                       'SIGNAL_RECEIPT_CHANGED': 'Den opprinnelige signalkvitteringen avviker',
                       'NORDIC_PROVIDER_UNAVAILABLE': 'Den primære kurskilden er utilgjengelig'}
             for code, count in timing['problems'].items():

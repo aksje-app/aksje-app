@@ -238,6 +238,8 @@ def _message(report):
     if timing:
         entry_lines.append(f"Inngangstest Oslo · {timing['verified']}/{timing['registered']} verifisert · "
                            f"{timing['due_without_result']} forfalt uten resultat.")
+        if timing['missing_preopen_plan']:
+            entry_lines.append(f"{timing['missing_preopen_plan']} manglet prisgrense ved åpning.")
         if (timing.get('last_capture') or {}).get('status') == 'BLOCKED_REPORT_DATA':
             entry_lines.append('Siste Oslo-rapport manglet godkjent kandidat- eller markedsgrunnlag.')
         if timing['verified']:

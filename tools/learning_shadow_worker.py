@@ -42,6 +42,12 @@ def weekly():
             print(json.dumps({'status': 'BUSY'}))
             return
         measurement_audit = audit_measurements(service)
+        try:
+            from services.oslo_entry_timing import advance as advance_oslo_timing
+
+            entry_timing = advance_oslo_timing(service)
+        except Exception as exc:
+            entry_timing = {'status': 'FAILED', 'error_type': type(exc).__name__}
         result = run(service)
         report = deliver(service)
         collection = {}
@@ -53,13 +59,6 @@ def weekly():
         observations = {'status': 'DEFERRED_CPU_BUDGET'}
         if process_time() < 55:
             observations = run_learning_maintenance(legacy_reports=False, legacy_baseline=False)
-        try:
-            from services.oslo_entry_timing import advance as advance_oslo_timing
-
-            entry_timing = (advance_oslo_timing(service) if process_time() < 55
-                            else {'status': 'DEFERRED_CPU_BUDGET'})
-        except Exception as exc:
-            entry_timing = {'status': 'FAILED', 'error_type': type(exc).__name__}
         intake = {}
         if process_time() < 35:
             from learning_source_intake import advance_forward_queue, journal_readiness

@@ -13,6 +13,7 @@ from services.learning_signal_measurement import RETURN_BASIS, positive, session
 KEY = 'controlled_learning/oslo_entry_timing_v1.json'
 POLICY = {'id': 'OSLO_OPENING_LIMIT_V1', 'atr_sessions': 20, 'limit_atr': 1.5,
           'opening_attempts': 3, 'outcome_sessions': 20, 'max_opportunities': 120,
+          'require_limit_before_open': True, 'adjusted_basis_tolerance': .0001,
           'market': 'XOSL', 'cost': 'APPROVED_NOK_MODEL', 'trade_authorized': False}
 PUBLICATION = timedelta(minutes=15)
 RETRY = timedelta(hours=6)
@@ -182,7 +183,7 @@ def _check_prices(ticker, days, quotes, alternate, offsets):
             raise Unavailable('INDEPENDENT_PRICE_FIELDS_MISSING') from exc
 
 
-def measure(row, *, now, contract, prices, alternate):
+def _frozen_window(row):
     frozen = {key: row[key] for key in ('ticker', 'report_id', 'signal_at', 'buy_ready_sha256', 'first_candidate_at',
                                        'registered_at', 'entry_at', 'ready_at', 'prior_days', 'outcome_days')}
     if digest(frozen) != row['signal_sha256']:
@@ -192,15 +193,49 @@ def measure(row, *, now, contract, prices, alternate):
     if (not signal <= stamp(row['registered_at']) < future[0][1]
             or [day[0] for day in prior] != row['prior_days'] or [day[0] for day in future] != row['outcome_days']):
         raise Inconsistent('SIGNAL_OR_CALENDAR_CHANGED')
+    return prior, future
+
+
+def _limit_inputs(bars):
+    reference, atr, limit = _opening_limit(bars)
+    anchor = bars[-1][3]
+    return {key: value / anchor for key, value in (('reference_ratio', reference), ('atr_ratio', atr), ('limit_ratio', limit))}
+
+
+def prepare(row, *, clock, prices):
+    prior, future = _frozen_window(row)
+    historical = [date.fromisoformat(day[0]) for day in prior]
+    _, url, quotes = prices('NORGE', row['ticker'], historical)
+    values = _limit_inputs([_adjusted(quotes[day]) for day in historical])
+    captured = clock()
+    if not stamp(row['registered_at']) <= captured < future[0][1] - timedelta(minutes=1):
+        raise Unavailable('LIMIT_NOT_FROZEN_BEFORE_OPEN')
+    plan = {**values, 'captured_at': captured.isoformat(), 'source_url': url}
+    return {**plan, 'sha256': digest(plan)}
+
+
+def measure(row, *, now, contract, prices, alternate):
+    prior, future = _frozen_window(row)
     if now < future[-1][2] + PUBLICATION:
         raise ValueError('Outcome requested before the twentieth session closed')
+    prepared = dict(row.get('opening_plan') or {})
+    if not prepared:
+        raise Unavailable('LIMIT_NOT_FROZEN_BEFORE_OPEN')
+    checksum = prepared.pop('sha256', None)
+    if (checksum != digest(prepared) or not stamp(row['registered_at']) <= stamp(prepared['captured_at']) < future[0][1]):
+        raise Inconsistent('PREOPEN_RECEIPT_CHANGED')
     if not contract or stamp(contract['recorded_at']) >= future[0][1]:
         raise Unavailable('UNQUALIFIED_COST_CONTRACT')
     ticker = row['ticker']
     historical = [date.fromisoformat(day[0]) for day in prior]
     experimental = [date.fromisoformat(day[0]) for day in future]
     _, url, quotes = prices('NORGE', ticker, historical + experimental)
-    reference, atr, limit = _opening_limit([_adjusted(quotes[day]) for day in historical])
+    prior_bars = [_adjusted(quotes[day]) for day in historical]
+    replay = _limit_inputs(prior_bars)
+    if any(abs(value - prepared[key]) > POLICY['adjusted_basis_tolerance'] for key, value in replay.items()):
+        raise Inconsistent('PREOPEN_PRICE_BASIS_REVISED')
+    anchor = prior_bars[-1][3]
+    reference, atr, limit = (positive(prepared[key]) * anchor for key in ('reference_ratio', 'atr_ratio', 'limit_ratio'))
     bars = [_adjusted(quotes[day]) for day in experimental]
     delayed = next((i for i, bar in enumerate(bars[:POLICY['opening_attempts']]) if bar[0] <= limit), None)
     _check_prices(ticker, experimental, quotes, alternate([ticker], experimental[0].isoformat()).get(ticker, []),
@@ -240,19 +275,34 @@ def _probe(*, now, prices, alternate):
 def advance(storage, *, now=None, prices=nordic_ohlc, alternate=None):
     from learning_observation_engine import yfinance_series_loader
 
-    now = now or datetime.now(timezone.utc)
+    supplied_now = now
+    clock = lambda: supplied_now or datetime.now(timezone.utc)
+    now = clock()
     alternate = alternate or yfinance_series_loader
     snapshot = _state(storage.read_json(KEY))
+    preparing = [(key, row) for key, row in snapshot['opportunities'].items()
+                 if not row.get('opening_plan') and now < stamp(row['entry_at']) - timedelta(minutes=1)]
+    preparing.sort(key=lambda item: (item[1].get('last_plan_attempt_at', ''), item[1]['entry_at'], item[0]))
     pending = [(key, row) for key, row in snapshot['opportunities'].items()
                if not row.get('result') and stamp(row['ready_at']) <= now
+               and row.get('problem') != 'LIMIT_NOT_FROZEN_BEFORE_OPEN'
                and (not row.get('attempted_at') or now - stamp(row['attempted_at']) >= RETRY)]
     pending.sort(key=lambda item: (item[1].get('attempted_at', ''), item[1]['ready_at'], item[0]))
     previous_probe = snapshot.get('source_probe') or {}
     probe = None
-    if not pending and previous_probe.get('status') != 'VERIFIED' and (
+    if not pending and not preparing and previous_probe.get('status') != 'VERIFIED' and (
             not previous_probe or now - stamp(previous_probe['checked_at']) >= RETRY):
         probe = _probe(now=now, prices=prices, alternate=alternate)
     updates = {}
+    for key, row in preparing[:2]:
+        change = {'last_plan_attempt_at': now.isoformat()}
+        try:
+            change.update(opening_plan=prepare(row, clock=clock, prices=prices), plan_problem=None)
+        except (Unavailable, Inconsistent) as exc:
+            change['plan_problem'] = str(exc)
+        except (KeyError, ValueError, TypeError):
+            change['plan_problem'] = 'INVALID_PREOPEN_PRICE_OR_REGISTRATION_EVIDENCE'
+        updates[key] = change
     contract = read_contract(storage.read_json) if pending else None
     for key, row in pending[:1]:
         update = {'attempted_at': now.isoformat()}
@@ -268,8 +318,11 @@ def advance(storage, *, now=None, prices=nordic_ohlc, alternate=None):
         def apply(current):
             state = _state(current)
             for key, patch in updates.items():
-                if not state['opportunities'][key].get('result'):
-                    state['opportunities'][key].update(patch)
+                row = state['opportunities'][key]
+                if patch.get('opening_plan') and clock() >= stamp(row['entry_at']):
+                    patch = {'last_plan_attempt_at': now.isoformat(), 'plan_problem': 'LIMIT_NOT_FROZEN_BEFORE_OPEN'}
+                if not row.get('result'):
+                    row.update(patch)
             if probe:
                 state['source_probe'] = probe
             return state
@@ -282,15 +335,20 @@ def summarize(state, *, now):
     rows = list(_state(state)['opportunities'].values())
     results = [row['result'] for row in rows if row.get('result')]
     pending = [row for row in rows if not row.get('result')]
-    future = [row['ready_at'] for row in pending if stamp(row['ready_at']) > now]
+    future = [row['ready_at'] for row in pending
+              if stamp(row['ready_at']) > now and (row.get('opening_plan') or stamp(row['entry_at']) > now)]
+    missed_plan = sum(not row.get('opening_plan') and stamp(row['entry_at']) <= now for row in pending)
     problems = {}
     for row in pending:
-        if row.get('problem'):
-            problems[row['problem']] = problems.get(row['problem'], 0) + 1
+        problem = row.get('problem') or row.get('plan_problem')
+        if problem:
+            problems[problem] = problems.get(problem, 0) + 1
     capture = (state or {}).get('last_capture')
     result = {'status': 'COLLECTING' if capture else 'WAITING_FOR_FIRST_REPORT', 'last_capture': capture,
               'registered': len(rows), 'verified': len(results), 'waiting': len(future),
-              'due_without_result': len(pending) - len(future), 'next_maturity': min(future, default=None),
+              'prepared': sum(bool(row.get('opening_plan')) for row in rows), 'missing_preopen_plan': missed_plan,
+              'due_without_result': sum(stamp(row['ready_at']) <= now for row in pending),
+              'next_maturity': min(future, default=None),
               'problems': problems, 'source_probe': (state or {}).get('source_probe'), 'trade_authorized': False}
     observed = [(stamp(row['signal_at']) - stamp(row['first_candidate_at'])).total_seconds() / 3600
                 for row in rows if row.get('first_candidate_at')]
