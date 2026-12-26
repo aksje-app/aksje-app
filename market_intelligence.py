@@ -7431,6 +7431,15 @@ def _run_job_impl(
             "moderate_trade_authorization_true_count": len(moderate_trade_authorizations),
         }
         run["final_artifact_sync"]["release_gate"] = "PASSED"
+        if trigger == "SCHEDULED" and not run.get("test_run"):
+            run.setdefault('signal_available_at', _now_iso())
+            try:
+                from services.oslo_entry_timing import register as register_oslo_timing
+                from services.storage_service import get_storage_service
+                timing_receipt = register_oslo_timing(run, storage=get_storage_service())
+                _audit("OSLO_ENTRY_TIMING_REGISTRATION", timing_receipt)
+            except Exception as exc:
+                _audit("OSLO_ENTRY_TIMING_REGISTRATION_FAILED", {"run_id": run_id, "error_type": type(exc).__name__})
         if str(learning_observation_plan.get("status") or "") == "COMMIT_AFTER_FINAL_GATE":
             try:
                 run.setdefault('signal_available_at',_now_iso())

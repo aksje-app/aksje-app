@@ -17,6 +17,7 @@ def render_learning_control_center(namespace='learning', *, service=None):
     from services.storage_service import get_storage_service
     from services.learning_measurement_audit import KEY as AUDIT, HORIZONS
     from services.learning_independent_verification import KEY as PRICE_AUDIT
+    from services.oslo_entry_timing import KEY as ENTRY_TIMING, summarize as summarize_entry_timing
     from services.learning_position_outcomes import stamp
     from settings_store import load_settings
 
@@ -90,6 +91,64 @@ def render_learning_control_center(namespace='learning', *, service=None):
         st.caption('Kildeinntaket har ingen aktiv kildekampanje for historisk sammenligning og skyggetest.')
     audit = service.read_json(AUDIT, {}) or {}
     quality = audit.get('latest') or {}
+    with st.expander('Inngangstest Oslo'):
+        timing_state = service.read_json(ENTRY_TIMING)
+        timing = summarize_entry_timing(timing_state, now=now)
+        st.caption('Samme kjøpsklare signaler. Neste åpning sammenlignes med en prisgrense på '
+                   'tidligere 20-dagerstopp pluss 1,5 ATR. Venteregelen får tre åpninger. Begge måles til samme 20. børsdag.')
+        st.write(f"{timing['registered']} registrert · {timing['waiting']} venter på 20. børsdag · "
+                 f"{timing['verified']} verifisert · {timing['due_without_result']} forfalt uten verifisert resultat")
+        if timing['registered']:
+            st.caption(f"{timing['prepared']} med prisgrense lagret før åpning · "
+                       f"{timing['missing_preopen_plan']} manglet prisgrense da børsen åpnet.")
+        capture = timing['last_capture']
+        if capture and capture['status'] == 'BLOCKED_REPORT_DATA':
+            st.warning(f"Siste Oslo-rapport {capture['report_id']} manglet godkjent kandidat- eller markedsgrunnlag.")
+        elif capture:
+            st.caption(f"Siste Oslo-rapport {capture['report_id']} · {capture['eligible']} kvalifiserte kjøpssignaler · "
+                       f"{capture['registered']} lagt til · {capture['overlapping']} hadde allerede en åpen måleperiode.")
+            if capture['excluded_listing'] or capture['excluded_evidence'] or capture['late'] or capture['capacity']:
+                st.caption(f"Utenfor forsøket · {capture['excluded_listing']} med annet eller ukjent børssegment · "
+                           f"{capture['excluded_evidence']} med manglende signalkvittering · "
+                           f"{capture['late']} for sent registrert · {capture['capacity']} ved kapasitetsgrensen.")
+        else:
+            st.caption('Venter på første ordinære Oslo-rapport.')
+        probe = timing['source_probe'] or {}
+        if probe.get('status') == 'VERIFIED':
+            st.caption(f"Kildeprøven kontrollerte {probe['complete_bars']} historiske kursdager, sist {probe['last_bar']}.")
+        elif probe:
+            st.warning(f"Kildeprøven mangler verifisering ({probe['reason']}).")
+        if timing['next_maturity']:
+            st.caption(f"Neste måling kan tidligst kontrolleres {date_label(timing['next_maturity'])}.")
+        if timing['problems']:
+            labels = {'INDEPENDENT_ENDPOINT_PRICE_DISAGREEMENT': 'Uenighet mellom kurskildene ved inngang eller utgang',
+                      'INDEPENDENT_TOTAL_RETURN_DISAGREEMENT': 'Uenighet mellom kildenes avkastning',
+                      'NORDIC_SESSION_GAP': 'Den primære kurskilden mangler børsdager',
+                      'INDEPENDENT_SESSIONS_MISSING': 'Den andre kurskilden mangler børsdager',
+                      'UNQUALIFIED_COST_CONTRACT': 'Mangler godkjent kostnadsmodell fra før inngang',
+                      'LIMIT_NOT_FROZEN_BEFORE_OPEN': 'Prisgrensen ble ikke lagret før åpning',
+                      'PREOPEN_PRICE_BASIS_REVISED': 'Kursgrunnlaget har endret seg siden prisgrensen ble lagret',
+                      'SIGNAL_RECEIPT_CHANGED': 'Den opprinnelige signalkvitteringen avviker',
+                      'NORDIC_PROVIDER_UNAVAILABLE': 'Den primære kurskilden er utilgjengelig'}
+            for code, count in timing['problems'].items():
+                st.write(f"{count} · {labels.get(code, code)}")
+        if timing.get('candidate_to_signal_count'):
+            st.caption(f"Median fra først registrert kandidat til kjøpsklart signal · "
+                       f"{timing['candidate_to_signal_hours']:.1f} timer for {timing['candidate_to_signal_count']} kandidater.")
+        if timing['verified']:
+            st.write(f"Gjennomsnitt etter modellkostnader · neste åpning {timing['baseline_net_pct']:.2f} % · "
+                     f"venteregel {timing['limit_net_pct']:.2f} % · forskjell {timing['difference_pp']:+.2f} pp.")
+            st.caption(f"Største fall fra dagsslutt · neste åpning {timing['baseline_drawdown_pct']:.2f} % · "
+                       f"venteregel {timing['limit_drawdown_pct']:.2f} %. "
+                       f"{timing['changed_entries']} endrede innganger · {timing['missed_gains']} tapte oppganger · "
+                       f"{timing['avoided_losses']} unngåtte tap · {timing['verified_entry_dates']} ulike inngangsdatoer.")
+            st.caption('Foreløpige forsøksresultater for hver enkelt mulighet. Skjermbildet gir ingen handelsfullmakt.')
+            measured = [row for row in timing_state['opportunities'].values() if row.get('result')]
+            st.dataframe([{'Aksje': row['ticker'], '20. børsdag': row['result']['outcome_date'],
+                           'Neste åpning (%)': row['result']['baseline']['net_pct'],
+                           'Venteregel (%)': row['result']['limit_rule']['net_pct']}
+                          for row in sorted(measured, key=lambda item: item['ready_at'], reverse=True)[:10]],
+                         hide_index=True, width='stretch')
     with st.expander('Datakontroll for Shadow-målinger'):
         if quality:
             st.write(f'{quality["status"]} · {date_label(quality.get("checked_at"))} · commit {quality.get("commit", "ukjent")[:8]}')

@@ -42,6 +42,12 @@ def weekly():
             print(json.dumps({'status': 'BUSY'}))
             return
         measurement_audit = audit_measurements(service)
+        try:
+            from services.oslo_entry_timing import advance as advance_oslo_timing
+
+            entry_timing = advance_oslo_timing(service)
+        except Exception as exc:
+            entry_timing = {'status': 'FAILED', 'error_type': type(exc).__name__}
         result = run(service)
         report = deliver(service)
         collection = {}
@@ -90,6 +96,7 @@ def weekly():
         except Exception as exc:
             independent_prices = {'status': 'VERIFICATION_STORAGE_FAILED', 'error_type': type(exc).__name__}
         print(json.dumps({'measurement_audit': measurement_audit, 'independent_prices': independent_prices,
+                          'oslo_entry_timing': entry_timing,
                           'evaluation': result, 'delivery': report.get('state', report.get('status')),
                           'observations': observations.get('status'), 'research': research, 'intake': intake, 'collection': collection}, default=str))
 

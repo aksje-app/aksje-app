@@ -144,7 +144,7 @@ def _stock_analysis_page(url):
         raise Unavailable('NORDIC_PROVIDER_UNAVAILABLE') from exc
 
 
-def nordic_return(market, ticker, days):
+def nordic_ohlc(market, ticker, days):
     from bs4 import BeautifulSoup
 
     exchange, _, suffix, currency = NORDIC[market]
@@ -178,13 +178,18 @@ def nordic_return(market, ticker, days):
             if day in quotes:
                 raise Inconsistent('DUPLICATE_NORDIC_DATE')
             if day in days:
-                quotes[day] = (_price(fields[1]), _price(fields[4]), _price(fields[5]))
+                quotes[day] = tuple(_price(fields[i]) for i in range(1, 6))
     except (IndexError, InvalidOperation) as exc:
         raise Unavailable('NORDIC_HISTORY_FIELDS_MISSING') from exc
     if set(quotes) != set(days):
         raise Unavailable('NORDIC_SESSION_GAP')
-    opening, first_close, first_adjusted = quotes[days[0]]
-    _, closing, last_adjusted = quotes[days[-1]]
+    return symbol, url, quotes
+
+
+def nordic_return(market, ticker, days):
+    symbol, url, quotes = nordic_ohlc(market, ticker, days)
+    opening, _, _, first_close, first_adjusted = quotes[days[0]]
+    _, _, _, closing, last_adjusted = quotes[days[-1]]
     factor = (last_adjusted / first_adjusted) * (first_close / opening)
     return {'symbol': symbol, 'entry': str(opening), 'exit': str(closing), 'source_url': url,
             'first_close': str(first_close), 'first_adjusted_close': str(first_adjusted),
