@@ -124,6 +124,9 @@ def evaluate(now=None):
     production_changed = any(r.get("production_changed") is True for r in window)
     if production_changed: failures.append("Uventet endring i produksjon registrert")
     measurement_audit = _latest_check(MEASUREMENT_AUDIT, now)
+    from services.oslo_entry_timing import KEY as ENTRY_TIMING, summarize as summarize_entry_timing
+
+    entry_timing = read_json(ENTRY_TIMING, runtime_data_path(*ENTRY_TIMING.split('/')), {})
     ready = (acceptance.get('strategy_readiness') == 'VALIDATED' and measurement_audit.get('fresh')
              and measurement_audit.get('status') == 'BESTÅTT')
     status = 'RØD' if failures else 'GRØNN' if ready else 'GUL'
@@ -140,6 +143,7 @@ def evaluate(now=None):
             "strategy_readiness": acceptance.get("strategy_readiness", "UKJENT"),
             "production_changed": production_changed, "learning_progress": progress,
             "measurement_audit": measurement_audit,
+            "oslo_entry_timing": summarize_entry_timing(entry_timing, now=now) if entry_timing else {},
             "independent_check": _latest_check(INDEPENDENT_CHECK, now)}
 
 
@@ -229,8 +233,17 @@ def _message(report):
     counts = '/'.join(str(measured.get(day, 0)) for day in HORIZONS)
     activity = (f"Siste 24 timer · Nye observasjoner {report.get('new_observations', '–')} · "
                 f"Nye målinger {report.get('new_measurements', '–')}.")
+    timing = report.get('oslo_entry_timing') or {}
+    entry_lines = []
+    if timing:
+        entry_lines.append(f"Inngangstest Oslo · {timing['verified']}/{timing['registered']} verifisert · "
+                           f"{timing['due_without_result']} forfalt uten resultat.")
+        if timing['verified']:
+            difference = f"{timing['difference_pp']:+.2f}".replace('.', ',')
+            entry_lines.append(f"Venteregel {difference} pp mot neste åpning etter modellkostnader · "
+                               f"Tapte oppganger {timing['missed_gains']}.")
     return '\n'.join([operations, '', *_measurement_summary(report.get('measurement_audit')),
-                      *_pair_summary(report.get('independent_check')), '', activity,
+                      *_pair_summary(report.get('independent_check')), *entry_lines, '', activity,
                       f'Målt etter 1/5/20/60 børsdager · {counts}.', '',
                       'Detaljer i Learning 2.0 → Datakontroll for Shadow-målinger.'])
 
