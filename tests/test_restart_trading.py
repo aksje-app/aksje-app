@@ -204,7 +204,7 @@ def test_job_retry_atomic_conflict_and_concurrent_delivery(active):
 
 
 def test_paper_add_partial_split_fx_flows_dividend_and_reports(active):
-    from services.restart_reporting import snapshot,export
+    from services.restart_reporting import snapshot,export,export_period_zip
     import zipfile,json
     from io import BytesIO
     import pandas as pd
@@ -246,10 +246,21 @@ def test_paper_add_partial_split_fx_flows_dividend_and_reports(active):
     book=pd.read_excel(BytesIO(export(data,'xlsx')),sheet_name=None)
     assert set(book)=={'Oversikt','Beholdning','Handler','NAV'} and len(book['Handler'])==4
     assert 'nettoresultat_nok' in export(data,'csv').decode('utf-8-sig')
-    with zipfile.ZipFile(BytesIO(export(data,'zip'))) as z:
-        manifest=json.loads(z.read('manifest.json'))
-        assert manifest['read_only'] and not manifest['legacy_data_included']
-        assert len(json.loads(z.read('nok_periode.json'))['account']['new_period']['trades'])==4
+    optimized = export_period_zip(bundle['period_id'], 'paper', storage=storage, at=datetime.fromisoformat(time))
+    with zipfile.ZipFile(BytesIO(export(data, 'zip'))) as original, zipfile.ZipFile(BytesIO(optimized)) as z:
+        assert z.testzip() is None
+        assert set(z.namelist()) == set(original.namelist())
+        assert json.loads(z.read('nok_periode.json')) == data
+        for name in set(z.namelist()) - {'nok_periode.json'}:
+            assert z.read(name) == original.read(name)
+
+    # A complete bundle, including the other accounts, must pass verification
+    # before any bytes can be returned to the download button.
+    stored = storage.read_json(restart._key(bundle['period_id']))
+    stored['accounts']['super_portfolio']['account']['cash'] += 1
+    storage.write_json(restart._key(bundle['period_id']), stored)
+    with pytest.raises(ValueError, match='Account and transaction journal disagree'):
+        export_period_zip(bundle['period_id'], 'paper', storage=storage)
 
 
 def test_autonomy_addition_limit_and_ordinary_partial_profit(active):

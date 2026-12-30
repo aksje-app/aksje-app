@@ -72,6 +72,9 @@ def render(st,family,*,expanded=False,chosen=None,ui_model=None):
 def _full_export(period_id,family,fmt):
     # Streamlit invokes this callable only when the user requests the download.
     def generate():
+        if fmt == 'zip':
+            from services.restart_reporting import export_period_zip
+            return export_period_zip(period_id, family)
         from services.restart_reporting import snapshot,export
         return export(snapshot(period_id,family),fmt)
     return generate

@@ -190,9 +190,12 @@ def test_ui_snapshot_reads_all_archived_events_over_one_read_only_connection(pg,
 
 
 def test_journal_replay_fetches_archived_history_in_bounded_batches(pg, active, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
     from psycopg2.extensions import cursor
     from services import portfolio_accounting as ledger
     from services.economic_opening import digest
+    from services.restart_reporting import export_period_zip
 
     key, bundle = seed(pg, active, monkeypatch)
     doc = bundle['accounts']['paper']
@@ -235,3 +238,12 @@ def test_journal_replay_fetches_archived_history_in_bounded_batches(pg, active, 
     assert [len(args[0]) for args, _ in batches] == [archive.PREFETCH_EVENTS, archive.PREFETCH_EVENTS, 2]
     assert all(locked and sum(args[1]) <= archive.PREFETCH_BYTES for args, locked in batches)
     assert not single_fetches
+
+    batches.clear()
+    exported = export_period_zip(bundle['period_id'], 'paper', storage=pg)
+    with ZipFile(BytesIO(exported)) as z:
+        period = json.loads(z.read('nok_periode.json'))['account']['new_period']
+    assert period['journal'] == doc['events']
+    assert not single_fetches
+    assert [len(args[0]) for args, _ in batches] == [archive.PREFETCH_EVENTS, archive.PREFETCH_EVENTS, 2, 2, 2]
+    assert all(not locked and sum(args[1]) <= archive.PREFETCH_BYTES for args, locked in batches)

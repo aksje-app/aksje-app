@@ -124,7 +124,7 @@ class AccountStorage:
         return self._copy_result(updated['accounts'][family])
 
 
-def report(period_id, *, storage=None, at=None, verified_bundle=None, families=None):
+def report(period_id, *, storage=None, at=None, verified_bundle=None, families=None, account_visitors=None):
     families = tuple(CAPITALS) if families is None else tuple(families)
     if not families or not set(families).issubset(CAPITALS):
         raise ValueError('Known report account families required')
@@ -133,7 +133,10 @@ def report(period_id, *, storage=None, at=None, verified_bundle=None, families=N
     if verified_bundle is not None and bundle.get('period_id') != period_id:
         raise ValueError('Verified bundle period mismatch')
     if not bundle:raise ValueError('Unknown period; no legacy fallback')
-    verify_bundle(bundle)
+    if account_visitors:
+        verify_bundle(bundle, account_visitors=account_visitors)
+    else:
+        verify_bundle(bundle)
     return dict(period_id=period_id,status='PRODUCTION_AUTHORIZED' if bundle.get('production_controls') else bundle['status'],start_at=bundle['start_at'],
         archive=deepcopy(bundle['archive']),capital_kind=bundle['capital_kind'],
         learning_reset=False,legacy_positions_transferred=False,
@@ -145,7 +148,7 @@ def report(period_id, *, storage=None, at=None, verified_bundle=None, families=N
         accounts={family:accounting._report_verified(family,bundle['accounts'][family],at=at) for family in families})
 
 
-def verify_bundle(bundle, *, families=None, visit_event=None):
+def verify_bundle(bundle, *, families=None, visit_event=None, account_visitors=None):
     """Verify a complete bundle or the named accounts in a read-only projection."""
     read_projection = families is not None
     families = tuple(CAPITALS) if families is None else tuple(families)
@@ -158,7 +161,10 @@ def verify_bundle(bundle, *, families=None, visit_event=None):
         raise ValueError('Restart preparation integrity failure')
     for family in families:
         doc = bundle['accounts'][family]
-        if visit_event is None:
+        visitor = (account_visitors or {}).get(family)
+        if visitor is not None:
+            accounting.verify(doc, visit_event=visit_event, visit_account_event=visitor)
+        elif visit_event is None:
             accounting.verify(doc)
         else:
             accounting.verify(doc, visit_event=visit_event)
