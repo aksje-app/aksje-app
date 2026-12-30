@@ -72,7 +72,7 @@ def export_period_zip(period_id, family, *, storage=None, at=None):
     out = BytesIO()
     history = []
     journal_issues = None
-    with source as bundle, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+    with source as bundle, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
         if not bundle:
             raise ValueError('Unknown period; no legacy fallback')
         with archive.open('nok_periode.json', 'w', force_zip64=True) as member:
