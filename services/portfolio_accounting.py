@@ -66,7 +66,7 @@ def _journal_events(events):
         yield from batch
 
 
-def verify(doc, *, visit_event=None):
+def verify(doc, *, visit_event=None, visit_account_event=None):
     if not doc:
         return
     if not doc.get('events') or doc['events'][0].get('kind') != 'PREPARED':
@@ -128,6 +128,8 @@ def verify(doc, *, visit_event=None):
             raise ValueError('Unknown journal event')
         if visit_event is not None:
             visit_event(event)
+        if visit_account_event is not None:
+            visit_account_event(event, account)
     if account != doc['account'] or reconcile(account):
         raise ValueError('Account and transaction journal disagree')
     if doc['status'] != ('ACTIVE' if approval else 'DRAFT') or doc.get('approval') != approval:
